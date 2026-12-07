@@ -8,7 +8,9 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.List;
 
@@ -64,6 +66,12 @@ public class CompareChatController {
         return svc.ask(CurrentUser.get(), id, r.question());
     }
 
+    @PostMapping(value = "/{id}/turns/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @Operation(summary = "Ask a question and stream every model's answer in parallel over SSE")
+    public SseEmitter askStream(@PathVariable long id, @Valid @RequestBody AskRequest r) {
+        return svc.askStream(CurrentUser.get(), id, r.question());
+    }
+
     @GetMapping("/turns/{turnId}")
     public CompareChatService.Turn turn(@PathVariable long turnId) {
         return svc.turn(CurrentUser.get(), turnId);
@@ -74,6 +82,13 @@ public class CompareChatController {
     public CompareChatService.Reply answer(@PathVariable long turnId, @PathVariable long modelId,
                                            @RequestParam(defaultValue = "false") boolean retry) {
         return svc.answer(CurrentUser.get(), turnId, modelId, retry);
+    }
+
+    @PostMapping(value = "/turns/{turnId}/answers/{modelId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @Operation(summary = "Stream one model's answer (or retry) over SSE")
+    public SseEmitter answerStream(@PathVariable long turnId, @PathVariable long modelId,
+                                   @RequestParam(defaultValue = "false") boolean retry) {
+        return svc.answerStream(CurrentUser.get(), turnId, modelId, retry);
     }
 
     @PostMapping("/turns/{turnId}/judge")

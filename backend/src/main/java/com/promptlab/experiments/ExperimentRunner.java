@@ -43,8 +43,16 @@ public class ExperimentRunner {
      * ends the run as FAILED / INTERNAL_ERROR, so the experiment completes and the UI stops polling.
      */
     public void execute(long runId, long workspaceId) {
+        executeInternal(runId, workspaceId, null, null);
+    }
+
+    public void executeStreaming(long runId, long workspaceId, ModelAdapter.StreamListener listener, StreamCancellation cancel) {
+        executeInternal(runId, workspaceId, listener, cancel);
+    }
+
+    private void executeInternal(long runId, long workspaceId, ModelAdapter.StreamListener listener, StreamCancellation cancel) {
         try {
-            executeRun(runId, workspaceId);
+            executeRun(runId, workspaceId, listener, cancel);
         } catch (RuntimeException e) {
             log.error("Run {} failed before it could finish: {}", runId, e.toString());
             try {
@@ -55,7 +63,7 @@ public class ExperimentRunner {
         }
     }
 
-    private void executeRun(long runId, long workspaceId) {
+    private void executeRun(long runId, long workspaceId, ModelAdapter.StreamListener listener, StreamCancellation cancel) {
         ExperimentRepository.RunRow run = repo.run(runId).orElseThrow();
         ExperimentRepository.ExperimentRow exp = repo.find(run.experimentId()).orElseThrow();
         ModelInfo model;
@@ -76,6 +84,10 @@ public class ExperimentRunner {
                     runId, model.providerCode(), model.modelIdentifier(), approxInputTokens, maxOut, model.contextWindowTokens());
             return;
         }
+        if (cancel != null && cancel.isCancelled()) {
+            repo.markFailed(runId, "FAILED", "CANCELLED", "Run was cancelled", 0, Map.of());
+            return;
+        }
         repo.markRunning(runId);
         ProviderRequest req = new ProviderRequest(model.providerCode(), model.modelIdentifier(), exp.systemSnapshot(),
                 List.of(ChatMessage.user(exp.resolvedPrompt())), exp.outputFormat(), exp.outputSchema(), maxOut,
@@ -84,7 +96,9 @@ public class ExperimentRunner {
                 model.supportsEffort() ? "low" : null);
         long start = System.nanoTime();
         try {
-            ProviderResult res = gateway.call(req, run.demo(), Duration.ofSeconds(timeoutSec));
+            ProviderResult res = listener != null
+                    ? gateway.callStreaming(req, run.demo(), Duration.ofSeconds(timeoutSec), listener, cancel)
+                    : gateway.call(req, run.demo(), Duration.ofSeconds(timeoutSec));
             int latency = (int) ((System.nanoTime() - start) / 1_000_000);
             try {
                 usage.record(exp.userId(), run.modelId(), exp.promptId(), runId, null, res.usage());

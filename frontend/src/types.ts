@@ -132,6 +132,8 @@ export interface Run {
   providerMetadata: Record<string, unknown> | null;
   usage: { inputTokens: number; outputTokens: number; totalTokens: number; cachedInputTokens: number; reasoningTokens: number; source: string } | null;
   cost: { totalCost: number; inputCost: number; outputCost: number; currency: string; basis: string; pricingVersion: number; longContextApplied: boolean } | null;
+  ttftMs?: number | null;
+  streaming?: boolean;
 }
 
 export interface Experiment {
@@ -395,12 +397,14 @@ export interface CompareReply {
   editedAt: string | null;
   errorMessage: string | null;
   latencyMs: number | null;
+  ttftMs: number | null;
   attempt: number;
   demo: boolean;
   judgeScore: number | null;
   judgeReason: string | null;
   userRating: 1 | -1 | null;
   usage: CompareUsage | null;
+  streaming?: boolean;
 }
 
 export interface CompareTurn {
