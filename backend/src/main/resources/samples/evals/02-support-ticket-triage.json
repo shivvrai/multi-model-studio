@@ -1,0 +1,150 @@
+{
+  "prompt": "Support ticket triage",
+  "name": "Routing accuracy (synthetic tickets)",
+  "description": "Four FICTIONAL support tickets with the expected routing. Names and amounts are made up.",
+  "cases": [
+    {
+      "name": "Duplicate charge on upgrade",
+      "variableValues": {
+        "ticket_text": "SYNTHETIC TICKET #T-1042 (demo data)\nFrom: Priya Nair (fictional)\nSubject: Charged twice for my annual plan\nMessage: I upgraded to the annual plan yesterday and my card was charged twice (2 x 4999). The app still shows the monthly plan. Please refund the duplicate charge today, this is really frustrating."
+      },
+      "expectedOutput": "{\"category\": \"billing\", \"priority\": \"high\", \"sentiment\": \"negative\", \"summary\": \"Customer was charged twice for the annual plan upgrade and wants the duplicate refunded.\", \"needs_human\": true}",
+      "checks": [
+        {
+          "type": "schema_valid"
+        },
+        {
+          "type": "field_equals",
+          "path": "category",
+          "value": "billing"
+        },
+        {
+          "type": "field_equals",
+          "path": "sentiment",
+          "value": "negative"
+        },
+        {
+          "type": "field_equals",
+          "path": "needs_human",
+          "value": true
+        },
+        {
+          "type": "regex",
+          "path": "priority",
+          "pattern": "^(high|urgent)$"
+        },
+        {
+          "type": "llm_judge",
+          "criteria": "The summary is one accurate sentence that states the customer's actual problem or request, without adding details that are not in the ticket.",
+          "minScore": 4
+        }
+      ]
+    },
+    {
+      "name": "App crashes on login after update",
+      "variableValues": {
+        "ticket_text": "SYNTHETIC TICKET #T-1057 (demo data)\nFrom: Rohan Das (fictional)\nSubject: App closes as soon as I log in\nMessage: Since this morning's update the Android app crashes right after I enter my PIN. I reinstalled it twice. I can't see my tax summary and the filing deadline is close."
+      },
+      "expectedOutput": "{\"category\": \"technical\", \"priority\": \"high\", \"sentiment\": \"negative\", \"summary\": \"The Android app crashes after PIN entry since the latest update.\", \"needs_human\": true}",
+      "checks": [
+        {
+          "type": "schema_valid"
+        },
+        {
+          "type": "field_equals",
+          "path": "category",
+          "value": "technical"
+        },
+        {
+          "type": "field_equals",
+          "path": "sentiment",
+          "value": "negative"
+        },
+        {
+          "type": "field_equals",
+          "path": "needs_human",
+          "value": true
+        },
+        {
+          "type": "regex",
+          "path": "priority",
+          "pattern": "^(high|urgent)$"
+        },
+        {
+          "type": "llm_judge",
+          "criteria": "The summary is one accurate sentence that states the customer's actual problem or request, without adding details that are not in the ticket.",
+          "minScore": 4
+        }
+      ]
+    },
+    {
+      "name": "Positive feedback, nothing to fix",
+      "variableValues": {
+        "ticket_text": "SYNTHETIC TICKET #T-1063 (demo data)\nFrom: Sana Qureshi (fictional)\nSubject: Loved the new dashboard\nMessage: Just wanted to say the new dashboard is great, I found my deductions in seconds. Thanks team!"
+      },
+      "expectedOutput": "{\"category\": \"feedback\", \"priority\": \"low\", \"sentiment\": \"positive\", \"summary\": \"Customer praises the new dashboard.\", \"needs_human\": false}",
+      "checks": [
+        {
+          "type": "schema_valid"
+        },
+        {
+          "type": "field_equals",
+          "path": "category",
+          "value": "feedback"
+        },
+        {
+          "type": "field_equals",
+          "path": "sentiment",
+          "value": "positive"
+        },
+        {
+          "type": "field_equals",
+          "path": "needs_human",
+          "value": false
+        },
+        {
+          "type": "field_equals",
+          "path": "priority",
+          "value": "low"
+        },
+        {
+          "type": "llm_judge",
+          "criteria": "The summary is one accurate sentence that states the customer's actual problem or request, without adding details that are not in the ticket.",
+          "minScore": 4
+        }
+      ]
+    },
+    {
+      "name": "Change registered email",
+      "variableValues": {
+        "ticket_text": "SYNTHETIC TICKET #T-1071 (demo data)\nFrom: Dev Malhotra (fictional)\nSubject: Update my email address\nMessage: I changed jobs and no longer use my old work email. Please update the email on my account to my personal one. No rush."
+      },
+      "expectedOutput": "{\"category\": \"account\", \"priority\": \"low\", \"sentiment\": \"neutral\", \"summary\": \"Customer asks to change the registered email address.\", \"needs_human\": true}",
+      "checks": [
+        {
+          "type": "schema_valid"
+        },
+        {
+          "type": "field_equals",
+          "path": "category",
+          "value": "account"
+        },
+        {
+          "type": "field_equals",
+          "path": "sentiment",
+          "value": "neutral"
+        },
+        {
+          "type": "regex",
+          "path": "priority",
+          "pattern": "^(low|medium)$"
+        },
+        {
+          "type": "llm_judge",
+          "criteria": "The summary is one accurate sentence that states the customer's actual problem or request, without adding details that are not in the ticket.",
+          "minScore": 4
+        }
+      ]
+    }
+  ]
+}

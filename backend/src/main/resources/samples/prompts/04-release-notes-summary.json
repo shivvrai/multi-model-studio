@@ -1,0 +1,23 @@
+{
+  "name": "Release notes for customers",
+  "description": "Plain-text prompt for comparing writing quality across models. Left as DRAFT so the edit and approval flow can be demonstrated.",
+  "status": "DRAFT",
+  "systemInstructions": "You write short, friendly release notes. No marketing superlatives, no internal ticket numbers.",
+  "userTemplate": "Rewrite this internal changelog as release notes for {{audience}}, in at most 5 bullet points.\n\n---\n{{changelog}}\n---",
+  "variables": [
+    {
+      "name": "changelog",
+      "description": "Internal changelog (synthetic)",
+      "required": true,
+      "defaultValue": "- PAY-311 fix rounding in tax estimate when salary has paise\n- PAY-298 add CSV export to the payslip list\n- INFRA-77 upgrade postgres driver\n- PAY-305 dark mode for the dashboard\n- PAY-290 remember the last selected financial year"
+    },
+    {
+      "name": "audience",
+      "description": "Who will read the notes",
+      "required": false,
+      "defaultValue": "non-technical customers"
+    }
+  ],
+  "outputFormat": "TEXT",
+  "outputSchema": null
+}

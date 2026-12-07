@@ -1,0 +1,54 @@
+package com.promptlab.experiments;
+
+import com.promptlab.auth.CurrentUser;
+import com.promptlab.common.PageResponse;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.*;
+
+import java.time.LocalDate;
+
+@RestController
+@RequestMapping("/api")
+@Tag(name = "Experiments (multi-model playground) and history")
+public class ExperimentController {
+    private final ExperimentService service;
+
+    public ExperimentController(ExperimentService service) { this.service = service; }
+
+    @PostMapping("/experiments")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @Operation(summary = "Run one resolved prompt against several models concurrently",
+            description = "Returns immediately with PENDING runs; poll GET /api/experiments/{id}. Pass wait=true to block until all runs finish.")
+    public ExperimentService.ExperimentView create(@RequestBody ExperimentService.CreateRequest r,
+                                                   @RequestParam(defaultValue = "false") boolean wait) {
+        return service.create(CurrentUser.get(), r, wait);
+    }
+
+    @GetMapping("/experiments/{id}")
+    public ExperimentService.ExperimentView get(@PathVariable long id) { return service.get(CurrentUser.get(), id); }
+
+    @GetMapping("/experiments")
+    public PageResponse<ExperimentService.HistoryItem> history(
+            @RequestParam(required = false) Long promptId, @RequestParam(required = false) Long modelId,
+            @RequestParam(required = false) String status, @RequestParam(required = false) String q,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(defaultValue = "false") boolean mine,
+            @RequestParam(defaultValue = "false") boolean includeEvals,
+            @RequestParam(required = false) Integer page, @RequestParam(required = false) Integer size) {
+        return service.history(CurrentUser.get(), promptId, modelId, status, q, from, to, mine, includeEvals, page, size);
+    }
+
+    @GetMapping("/runs/{runId}")
+    public ExperimentService.RunView run(@PathVariable long runId) { return service.getRun(CurrentUser.get(), runId); }
+
+    @PostMapping("/runs/{runId}/retry")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @Operation(summary = "Retry one FAILED/TIMEOUT run without repeating successful runs")
+    public ExperimentService.RunView retry(@PathVariable long runId, @RequestParam(defaultValue = "false") boolean wait) {
+        return service.retry(CurrentUser.get(), runId, wait);
+    }
+}

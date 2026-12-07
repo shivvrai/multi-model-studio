@@ -1,0 +1,21 @@
+# Local PostgreSQL for PromptLab. Nothing else runs in Docker.
+services:
+  postgres:
+    image: postgres:16
+    container_name: promptlab-postgres
+    environment:
+      POSTGRES_DB: promptlab
+      POSTGRES_USER: promptlab
+      POSTGRES_PASSWORD: promptlab   # local development only
+    ports:
+      - "5432:5432"
+    volumes:
+      - promptlab-pgdata:/var/lib/postgresql/data
+      - ./docker/init-test-db.sql:/docker-entrypoint-initdb.d/10-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U promptlab -d promptlab"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+volumes:
+  promptlab-pgdata:

@@ -1,0 +1,57 @@
+spring:
+  application:
+    name: promptlab
+  # Put your API keys in a .env file (copy .env.example). It is read from the folder you start the backend in
+  # or its parent, so both `backend/` and the project root work. Real environment variables win over the file.
+  config:
+    import: "optional:file:.env[.properties],optional:file:../.env[.properties]"
+  datasource:
+    url: ${PROMPTLAB_DB_URL:jdbc:postgresql://localhost:5432/promptlab}
+    username: ${PROMPTLAB_DB_USER:promptlab}
+    password: ${PROMPTLAB_DB_PASSWORD:promptlab}
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  jackson:
+    default-property-inclusion: always
+    serialization:
+      write-dates-as-timestamps: false
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: ${PROMPTLAB_PORT:8080}
+  error:
+    include-message: always
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  api-docs:
+    path: /v3/api-docs
+
+promptlab:
+  # auto = LIVE (real provider calls) as soon as OPENAI_API_KEY or ANTHROPIC_API_KEY is set, DEMO (simulated replies,
+  #        no provider calls) when no key is set.  live / demo force one or the other.
+  # Admins can override this at runtime on the Settings page.
+  mode: ${PROMPTLAB_MODE:auto}
+  openai-api-key: ${OPENAI_API_KEY:}
+  anthropic-api-key: ${ANTHROPIC_API_KEY:}
+  # Any OpenAI-compatible endpoint works (OpenRouter, a local gateway, ...). Leave unset for api.openai.com.
+  openai-base-url: ${OPENAI_BASE_URL:https://api.openai.com/v1}
+  anthropic-base-url: ${ANTHROPIC_BASE_URL:}
+  # No model names are built in. On startup the backend asks each provider which models your key can use and
+  # registers them. Set these (comma-separated ids) to register only the models you name instead.
+  openai-models: ${OPENAI_MODELS:}
+  anthropic-models: ${ANTHROPIC_MODELS:}
+  model-sync-on-startup: ${PROMPTLAB_MODEL_SYNC:true}
+  # Create demo users on startup (only if they do not exist). Passwords below are for local demo only.
+  seed-demo-users: ${PROMPTLAB_SEED_DEMO_USERS:true}
+  demo-password: ${PROMPTLAB_DEMO_PASSWORD:demo1234}
+  cors-origins: ${PROMPTLAB_CORS_ORIGINS:http://localhost:5173}
+
+logging:
+  level:
+    root: INFO
+    com.promptlab: INFO

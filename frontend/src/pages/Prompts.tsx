@@ -1,0 +1,446 @@
+import { useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { Plus, Trash2 } from "lucide-react";
+import { get, post, put } from "../api";
+import { useAuth } from "../auth";
+import SchemaFromExample from "../components/SchemaFromExample";
+import { Alert } from "../components/ui/alert";
+import { Button, buttonVariants } from "../components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle, SectionLabel } from "../components/ui/card";
+import { CodeViewer } from "../components/ui/code-viewer";
+import { Input, Label, Textarea } from "../components/ui/input";
+import { NativeSelect } from "../components/ui/select";
+import { TableSkeleton } from "../components/ui/skeleton";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
+import { useToast } from "../components/ui/toast";
+import { cn } from "../lib/utils";
+import type { Page, Prompt, PromptVariable, PromptVersion } from "../types";
+import { Badge, Empty, ErrorBox, Pager, Spinner, fmtDate, useLoad } from "../ui";
+
+interface Draft {
+  name: string;
+  description: string;
+  systemInstructions: string;
+  userTemplate: string;
+  variables: PromptVariable[];
+  outputFormat: "TEXT" | "JSON";
+  schemaText: string;
+  changeNote: string;
+}
+
+const EMPTY: Draft = {
+  name: "",
+  description: "",
+  systemInstructions: "",
+  userTemplate: "",
+  variables: [],
+  outputFormat: "TEXT",
+  schemaText: "",
+  changeNote: "",
+};
+
+function toDraft(p: Prompt): Draft {
+  const v = p.currentVersion!;
+  return {
+    name: p.name,
+    description: p.description ?? "",
+    systemInstructions: v.systemInstructions,
+    userTemplate: v.userTemplate,
+    variables: v.variables,
+    outputFormat: v.outputFormat,
+    schemaText: v.outputSchema ? JSON.stringify(v.outputSchema, null, 2) : "",
+    changeNote: "",
+  };
+}
+
+export default function Prompts() {
+  const { id } = useParams();
+  const nav = useNavigate();
+  const { has } = useAuth();
+  const [q, setQ] = useState("");
+  const [status, setStatus] = useState("");
+  const [page, setPage] = useState(0);
+  const list = useLoad(() => get<Page<Prompt>>("/api/prompts", { q, status, page, size: 15 }), [q, status, page]);
+  const isNew = id === "new";
+  const selectedId = id && !isNew && /^\d+$/.test(id) ? Number(id) : null;
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-[24px] font-semibold m-0">Prompt Library</h1>
+          <p className="mt-1 text-[13px] text-[var(--text-muted)]">
+            Create, version, approve, and manage reusable prompts and JSON schemas.
+          </p>
+        </div>
+        {has("ADMIN", "PROMPT_CREATOR") && (
+          <Button variant="default" onClick={() => nav("/prompts/new")}>
+            <Plus className="h-3.5 w-3.5" /> New prompt
+          </Button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[320px_1fr]">
+        <Card className="overflow-hidden">
+          <div className="space-y-2 border-b border-[var(--border)] p-3">
+            <Input
+              placeholder="Search name or description"
+              value={q}
+              onChange={(e) => { setQ(e.target.value); setPage(0); }}
+            />
+            <NativeSelect value={status} onChange={(e) => { setStatus(e.target.value); setPage(0); }}>
+              <option value="">All statuses</option>
+              <option>DRAFT</option>
+              <option>APPROVED</option>
+              <option>ARCHIVED</option>
+            </NativeSelect>
+          </div>
+
+          <div className="max-h-[calc(100vh-240px)] overflow-y-auto p-2">
+            {list.loading && !list.data && <div className="p-2"><TableSkeleton rows={5} cols={2} /></div>}
+            <ErrorBox error={list.error} />
+            {list.data && list.data.items.length === 0 && <Empty>No prompts match.</Empty>}
+            <ul className="m-0 list-none space-y-1 p-0">
+              {list.data?.items.map((p) => {
+                const active = p.id === selectedId;
+                return (
+                  <li
+                    key={p.id}
+                    onClick={() => nav(`/prompts/${p.id}`)}
+                    className={cn(
+                      "rounded-[8px] border px-3 py-2.5 cursor-pointer transition-colors",
+                      active
+                        ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                        : "border-transparent hover:bg-[var(--panel-subtle)]",
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <strong className="truncate text-[13px] text-[var(--text)]">{p.name}</strong>
+                      <Badge value={p.status} />
+                    </div>
+                    <div className="mt-1 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                      v{p.currentVersion?.versionNumber} · {p.ownerName} · {fmtDate(p.updatedAt)}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            {list.data && <div className="pb-2"><Pager page={list.data.page} totalPages={list.data.totalPages} onPage={setPage} /></div>}
+          </div>
+        </Card>
+
+        <div className="min-w-0 space-y-4">
+          {isNew && <Editor key="new" onSaved={(p) => { list.reload(); nav(`/prompts/${p.id}`); }} />}
+          {selectedId && <PromptDetail key={selectedId} id={selectedId} onChanged={list.reload} />}
+          {!isNew && !selectedId && (
+            <Empty>{id ? `Prompt "${id}" was not found.` : "Select a prompt from the list, or create a new one."}</Empty>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PromptDetail({ id, onChanged }: { id: number; onChanged: () => void }) {
+  const { me, has } = useAuth();
+  const { success, error: toastError } = useToast();
+  const p = useLoad(() => get<Prompt>(`/api/prompts/${id}`), [id]);
+  const versions = useLoad(() => get<PromptVersion[]>(`/api/prompts/${id}/versions`), [id]);
+  const [view, setView] = useState<PromptVersion | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [saveNotice, setSaveNotice] = useState("");
+
+  if (p.loading && !p.data) return <Card><CardContent><Spinner /></CardContent></Card>;
+  if (p.error) return <ErrorBox error={p.error} />;
+  const prompt = p.data!;
+  const canStatus = has("ADMIN") || (prompt.ownerId === me?.id && has("PROMPT_CREATOR"));
+
+  const setStatus = async (s: string) => {
+    setError(null);
+    try {
+      p.setData(await put(`/api/prompts/${id}/status`, { status: s }));
+      onChanged();
+      success("Prompt status updated", s);
+    } catch (e) {
+      setError(e);
+      toastError("Could not update status");
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardContent className="space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-[20px] font-semibold m-0">{prompt.name}</h2>
+                <Badge value={prompt.status} />
+              </div>
+              <div className="font-mono text-[12px] tabular-nums text-[var(--text-muted)]">
+                Owner {prompt.ownerName} · current version v{prompt.currentVersion?.versionNumber}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {prompt.canExecute && (
+                <Link className={buttonVariants({ variant: "default", size: "sm" })} to={`/playground?prompt=${prompt.id}`}>
+                  Run in Playground
+                </Link>
+              )}
+              {has("ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER", "ANALYST") && (
+                <Link className={buttonVariants({ variant: "outline", size: "sm" })} to={`/evals?prompt=${prompt.id}`}>
+                  Evals
+                </Link>
+              )}
+              {canStatus && prompt.status !== "APPROVED" && (
+                <Button size="sm" variant="outline" onClick={() => setStatus("APPROVED")}>Approve</Button>
+              )}
+              {canStatus && prompt.status !== "DRAFT" && (
+                <Button size="sm" variant="outline" onClick={() => setStatus("DRAFT")}>Back to draft</Button>
+              )}
+              {canStatus && prompt.status !== "ARCHIVED" && (
+                <Button size="sm" variant="destructive" onClick={() => setStatus("ARCHIVED")}>Archive</Button>
+              )}
+            </div>
+          </div>
+          {saveNotice && <Alert tone="success">{saveNotice}</Alert>}
+          <ErrorBox error={error} />
+        </CardContent>
+      </Card>
+
+      {prompt.canEdit && prompt.status !== "ARCHIVED" ? (
+        <Editor
+          key={prompt.currentVersion?.id}
+          prompt={prompt}
+          onSaved={(np, note) => {
+            p.setData(np);
+            versions.reload();
+            onChanged();
+            setSaveNotice(note);
+          }}
+        />
+      ) : (
+        <Card>
+          <CardContent className="space-y-3">
+            <VersionView v={prompt.currentVersion!} />
+            {!prompt.canEdit && (
+              <div className="text-[12px] text-[var(--text-muted)]">
+                You can view this prompt, but your role is not authorized to edit it.
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      <Card>
+        <CardHeader className="border-b border-[var(--border)] pb-3">
+          <CardTitle>Version history (immutable)</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Version</TableHead>
+                <TableHead>Created</TableHead>
+                <TableHead>Format</TableHead>
+                <TableHead>Note</TableHead>
+                <TableHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {versions.data?.map((v) => (
+                <TableRow key={v.id}>
+                  <TableCell className="font-mono text-[12px] font-medium">v{v.versionNumber}</TableCell>
+                  <TableCell className="font-mono text-[11.5px] tabular-nums text-[var(--text-muted)]">{fmtDate(v.createdAt)}</TableCell>
+                  <TableCell className="text-[12.5px]">{v.outputFormat}{v.outputSchema ? " + schema" : ""}</TableCell>
+                  <TableCell className="text-[12.5px] text-[var(--text-muted)]">{v.changeNote || "–"}</TableCell>
+                  <TableCell className="text-right">
+                    <Button size="sm" variant="outline" onClick={() => setView(view?.id === v.id ? null : v)}>
+                      {view?.id === v.id ? "Hide" : "View"}
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          {view && <VersionView v={view} />}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function VersionView({ v }: { v: PromptVersion }) {
+  return (
+    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      <CodeViewer code={v.systemInstructions || "(none)"} language="markdown" title={`System (v${v.versionNumber})`} />
+      <CodeViewer code={v.userTemplate} language="markdown" title="User template" />
+      <CodeViewer code={JSON.stringify(v.variables, null, 2)} language="json" title="Variables" collapsible defaultOpen={false} />
+      {v.outputSchema && (
+        <CodeViewer code={JSON.stringify(v.outputSchema, null, 2)} language="json" title="Output schema" collapsible defaultOpen />
+      )}
+    </div>
+  );
+}
+
+function Editor({ prompt, onSaved }: { prompt?: Prompt; onSaved: (p: Prompt, notice: string) => void }) {
+  const { success, error: toastError } = useToast();
+  const [d, setD] = useState<Draft>(
+    prompt
+      ? toDraft(prompt)
+      : {
+          ...EMPTY,
+          systemInstructions: "You extract payroll data from synthetic documents.",
+          userTemplate: "Extract salary details for {{employee_name}} from:\n{{document_text}}",
+        },
+  );
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+
+  const set = (k: keyof Draft, v: unknown) => setD({ ...d, [k]: v });
+  const setVar = (i: number, patch: Partial<PromptVariable>) =>
+    set("variables", d.variables.map((v, j) => (j === i ? { ...v, ...patch } : v)));
+
+  async function save() {
+    setBusy(true);
+    setError(null);
+    try {
+      let schema: unknown = null;
+      if (d.outputFormat === "JSON" && d.schemaText.trim()) {
+        try {
+          schema = JSON.parse(d.schemaText);
+        } catch (e) {
+          throw new Error("Output schema is not valid JSON: " + (e as Error).message);
+        }
+      }
+      const body = {
+        name: d.name,
+        description: d.description,
+        systemInstructions: d.systemInstructions,
+        userTemplate: d.userTemplate,
+        variables: d.variables,
+        outputFormat: d.outputFormat,
+        outputSchema: schema,
+        changeNote: d.changeNote || undefined,
+      };
+      const before = prompt?.currentVersion?.versionNumber;
+      const saved = prompt ? await put<Prompt>(`/api/prompts/${prompt.id}`, body) : await post<Prompt>("/api/prompts", body);
+      const notice = prompt
+        ? saved.currentVersion?.versionNumber !== before
+          ? `Saved as new version v${saved.currentVersion?.versionNumber}`
+          : "Saved (content unchanged, no new version)"
+        : "Created prompt";
+      success(notice);
+      onSaved(saved, notice);
+    } catch (e) {
+      setError(e);
+      toastError("Failed to save prompt");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader className="border-b border-[var(--border)] pb-3">
+        <CardTitle>{prompt ? "Edit prompt" : "New prompt"}</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div>
+            <Label htmlFor="pr-name">Name</Label>
+            <Input id="pr-name" value={d.name} onChange={(e) => set("name", e.target.value)} />
+          </div>
+          <div>
+            <Label htmlFor="pr-desc">Description</Label>
+            <Input id="pr-desc" value={d.description} onChange={(e) => set("description", e.target.value)} />
+          </div>
+        </div>
+
+        <div>
+          <Label htmlFor="pr-sys">System instructions</Label>
+          <Textarea id="pr-sys" mono rows={3} value={d.systemInstructions} onChange={(e) => set("systemInstructions", e.target.value)} />
+        </div>
+
+        <div>
+          <Label htmlFor="pr-tpl">User template</Label>
+          <Textarea id="pr-tpl" mono rows={5} value={d.userTemplate} onChange={(e) => set("userTemplate", e.target.value)} />
+        </div>
+
+        <div className="space-y-2.5 rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)]/40 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <SectionLabel>Variables</SectionLabel>
+            <span className="text-[11px] text-[var(--text-muted)]">Undeclared placeholders are added as required</span>
+          </div>
+          {d.variables.map((v, i) => (
+            <div key={i} className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1.4fr_1fr_auto_auto] items-center">
+              <Input mono placeholder="name" value={v.name} onChange={(e) => setVar(i, { name: e.target.value })} />
+              <Input placeholder="description" value={v.description ?? ""} onChange={(e) => setVar(i, { description: e.target.value })} />
+              <Input placeholder="default" value={v.defaultValue ?? ""} onChange={(e) => setVar(i, { defaultValue: e.target.value })} />
+              <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={v.required}
+                  onChange={(e) => setVar(i, { required: e.target.checked })}
+                  className="accent-[var(--accent)]"
+                />
+                required
+              </label>
+              <Button size="icon" variant="ghost" aria-label="Remove variable" onClick={() => set("variables", d.variables.filter((_, j) => j !== i))}>
+                <Trash2 className="h-3.5 w-3.5 text-[var(--error)]" />
+              </Button>
+            </div>
+          ))}
+          <Button size="sm" variant="outline" onClick={() => set("variables", [...d.variables, { name: "", required: true }])}>
+            <Plus className="h-3.5 w-3.5" /> Add variable
+          </Button>
+        </div>
+
+        <div className="flex items-center gap-4">
+          <label className="inline-flex items-center gap-1.5 text-[13px] cursor-pointer">
+            <input type="radio" checked={d.outputFormat === "TEXT"} onChange={() => set("outputFormat", "TEXT")} className="accent-[var(--accent)]" />
+            Text output
+          </label>
+          <label className="inline-flex items-center gap-1.5 text-[13px] cursor-pointer">
+            <input type="radio" checked={d.outputFormat === "JSON"} onChange={() => set("outputFormat", "JSON")} className="accent-[var(--accent)]" />
+            JSON output
+          </label>
+        </div>
+
+        {d.outputFormat === "JSON" && (
+          <div className="space-y-3">
+            <SchemaFromExample onSchema={(t) => set("schemaText", t)} />
+            <div>
+              <Label htmlFor="pr-schema">Output JSON Schema (optional)</Label>
+              <Textarea id="pr-schema" mono rows={7} value={d.schemaText} onChange={(e) => set("schemaText", e.target.value)} />
+            </div>
+          </div>
+        )}
+
+        {prompt && (
+          <div>
+            <Label htmlFor="pr-note">Change note</Label>
+            <Input
+              id="pr-note"
+              value={d.changeNote}
+              onChange={(e) => set("changeNote", e.target.value)}
+              placeholder="What changed in this version?"
+            />
+          </div>
+        )}
+
+        <ErrorBox error={error} />
+
+        <div className="flex flex-wrap items-center gap-3">
+          <Button variant="default" disabled={busy || !d.name.trim() || !d.userTemplate.trim()} onClick={save}>
+            {busy ? "Saving…" : prompt ? "Save" : "Create prompt"}
+          </Button>
+          <span className="text-[12px] text-[var(--text-muted)]">
+            Content edits create a new immutable version; experiments keep the exact version they ran.
+          </span>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}

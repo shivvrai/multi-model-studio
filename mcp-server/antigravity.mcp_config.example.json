@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "promptlab": {
+      "command": "node",
+      "args": ["C:\\Users\\yashm\\source\\promptlab\\mcp-server\\dist\\index.js"],
+      "env": {
+        "PROMPTLAB_API_URL": "http://localhost:8080",
+        "PROMPTLAB_USERNAME": "creator",
+        "PROMPTLAB_PASSWORD": "demo1234"
+      }
+    }
+  }
+}

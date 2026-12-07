@@ -1,0 +1,15 @@
+node_modules/
+dist/
+dist-test/
+mcp-server/dist*/
+coverage/
+target/
+.env
+.env.*
+!.env.example
+*.log
+.idea/
+.vscode/
+.DS_Store
+docs/demo/video/
+*.tsbuildinfo

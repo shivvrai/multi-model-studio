@@ -1,0 +1,296 @@
+package com.promptlab.experiments;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.promptlab.admin.SettingsService;
+import com.promptlab.auth.AuthUser;
+import com.promptlab.auth.Role;
+import com.promptlab.common.ApiException;
+import com.promptlab.common.PageResponse;
+import com.promptlab.json.JsonValidationService;
+import com.promptlab.models.ModelInfo;
+import com.promptlab.models.ModelRegistryService;
+import com.promptlab.prompts.PromptService;
+import com.promptlab.prompts.PromptVariable;
+import com.promptlab.usage.UsageService;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+
+@Service
+public class ExperimentService {
+    public static final int MAX_MODELS = 6;
+
+    private final ExperimentRepository repo;
+    private final ExperimentRunner runner;
+    private final PromptService prompts;
+    private final ModelRegistryService models;
+    private final JsonValidationService json;
+    private final SettingsService settings;
+    private final UsageService usage;
+    private final ExecutorService executor;
+    private final TransactionTemplate tx;
+    private final JdbcClient jdbc;
+
+    public ExperimentService(ExperimentRepository repo, ExperimentRunner runner, PromptService prompts, ModelRegistryService models,
+                             JsonValidationService json, SettingsService settings, UsageService usage,
+                             ExecutorService modelCallExecutor, TransactionTemplate tx, JdbcClient jdbc) {
+        this.repo = repo;
+        this.runner = runner;
+        this.prompts = prompts;
+        this.models = models;
+        this.json = json;
+        this.settings = settings;
+        this.usage = usage;
+        this.executor = modelCallExecutor;
+        this.tx = tx;
+        this.jdbc = jdbc;
+    }
+
+    public record CreateRequest(String title, Long promptId, Integer versionNumber, String systemInstructions, String userTemplate,
+                                List<PromptVariable> variables, Map<String, String> values, List<Long> modelIds,
+                                String outputFormat, JsonNode outputSchema) {}
+
+    public record RunView(long id, long modelId, String providerCode, String modelIdentifier, String modelDisplayName, int attempt,
+                          Long retryOfRunId, boolean superseded, String status, boolean demo, String responseText, String errorType,
+                          String errorMessage, Integer latencyMs, String structuredOutputMode, String jsonParseStatus,
+                          String jsonParseError, boolean jsonExtractedFromCodeFence, String schemaValidationStatus,
+                          JsonNode schemaErrors, JsonNode providerMetadata, Map<String, Object> usage, Map<String, Object> cost,
+                          Object startedAt, Object completedAt) {}
+
+    public record ExperimentView(long id, String title, long userId, String userName, Long promptId, String promptName,
+                                 Long promptVersionId, Integer promptVersionNumber, String systemSnapshot, String templateSnapshot,
+                                 String resolvedPrompt, JsonNode variableValues, String outputFormat, JsonNode outputSchema,
+                                 String executionMode, Object createdAt, List<RunView> runs, boolean complete) {}
+
+    // ------------------------------------------------------------------ create & run
+
+    public ExperimentView create(AuthUser u, CreateRequest r, boolean wait) {
+        return create(u, r, wait, null);
+    }
+
+    /** Used by LLM evals: runs one test case on every model and blocks until the runs finish. Tagged so history leaves it out. */
+    public ExperimentView createForEval(AuthUser u, CreateRequest r, long evalRunId) {
+        return create(u, r, true, evalRunId);
+    }
+
+    private ExperimentView create(AuthUser u, CreateRequest r, boolean wait, Long evalRunId) {
+        if (r == null) throw ApiException.badRequest("Request body is required");
+        if (r.modelIds() != null && r.modelIds().stream().anyMatch(Objects::isNull))
+            throw ApiException.badRequest("Model id must not be null");
+        List<Long> modelIds = r.modelIds() == null ? List.of() : new ArrayList<>(new LinkedHashSet<>(r.modelIds()));
+        if (modelIds.isEmpty()) throw ApiException.badRequest("Select at least one model (two or more to compare)");
+        if (modelIds.size() > MAX_MODELS) throw ApiException.badRequest("Select at most " + MAX_MODELS + " models");
+        List<ModelInfo> selected = new ArrayList<>();
+        for (Long id : modelIds) {
+            // a model without a price still runs; its cost shows as "price not set" until an admin adds one
+            selected.add(models.requireUsable(id));
+        }
+
+        Long promptId = null, versionId = null;
+        String system, template, format, title;
+        List<PromptVariable> vars;
+        JsonNode schema;
+        if (r.promptId() != null) {
+            PromptService.Prompt p = prompts.get(u, r.promptId());
+            if (!p.canExecute()) {
+                throw ApiException.forbidden(p.status() == PromptService.Status.ARCHIVED ? "Archived prompts cannot be executed"
+                        : "You may only execute APPROVED prompts");
+            }
+            PromptService.Version v = r.versionNumber() == null ? p.currentVersion() : prompts.versionOf(u, p.id(), r.versionNumber());
+            promptId = p.id();
+            versionId = v.id();
+            system = v.systemInstructions();
+            template = v.userTemplate();
+            vars = v.variables();
+            String reqFmt = r.outputFormat() == null ? null : r.outputFormat().toUpperCase();
+            JsonNode reqSchema = r.outputSchema() != null && !r.outputSchema().isNull() ? r.outputSchema() : null;
+            boolean canOverride = u.hasAny(Role.ADMIN, Role.PROMPT_CREATOR, Role.PROMPT_WRITER);
+            if (!canOverride) {
+                boolean fmtChanged = reqFmt != null && !reqFmt.equals(v.outputFormat());
+                boolean schemaChanged = (reqSchema != null && !Objects.equals(reqSchema, v.outputSchema()))
+                        || (reqFmt != null && v.outputSchema() != null && reqSchema == null);
+                if (fmtChanged || schemaChanged) {
+                    throw ApiException.forbidden("Only admins, prompt creators and prompt writers can override a prompt's output format or schema");
+                }
+                format = v.outputFormat();
+                schema = v.outputSchema();
+            } else {
+                format = reqFmt != null ? reqFmt : v.outputFormat();
+                if (reqSchema != null) {
+                    schema = reqSchema;
+                } else {
+                    schema = (reqFmt != null && !reqFmt.equals(v.outputFormat())) ? null : v.outputSchema();
+                }
+            }
+            title = r.title() != null && !r.title().isBlank() ? r.title() : p.name() + " v" + v.versionNumber();
+        } else {
+            if (!u.hasAny(Role.ADMIN, Role.PROMPT_CREATOR, Role.PROMPT_WRITER))
+                throw ApiException.forbidden("Consumers can only execute saved, approved prompts");
+            if (r.userTemplate() == null || r.userTemplate().isBlank()) throw ApiException.badRequest("userTemplate is required");
+            system = r.systemInstructions() == null ? "" : r.systemInstructions();
+            template = r.userTemplate();
+            vars = r.variables() == null ? List.of() : r.variables();
+            format = r.outputFormat() == null ? "TEXT" : r.outputFormat().toUpperCase();
+            schema = r.outputSchema();
+            title = r.title() != null && !r.title().isBlank() ? r.title()
+                    : "Ad-hoc: " + (template.length() > 60 ? template.substring(0, 60) + "…" : template);
+        }
+        if (!format.equals("TEXT") && !format.equals("JSON")) throw ApiException.badRequest("outputFormat must be TEXT or JSON");
+        if (schema != null && schema.isNull()) schema = null;
+        if (schema != null && !format.equals("JSON")) throw ApiException.badRequest("A JSON Schema requires outputFormat JSON");
+        if (schema != null) json.requireValidSchema(schema);
+        PromptService.ResolvedPrompt resolved = prompts.resolve(system, template, vars, r.values());
+
+        String mode = settings.executionMode(u.workspaceId());
+        boolean demo = mode.equals("DEMO");
+        final Long fPromptId = promptId, fVersionId = versionId;
+        final String fFormat = format, fTitle = title.length() > 200 ? title.substring(0, 200) : title;
+        final JsonNode fSchema = schema;
+        record Created(long experimentId, List<Long> runIds) {}
+        Created created = tx.execute(s -> {
+            long expId = repo.insertExperiment(u.id(), fPromptId, fVersionId, fTitle, resolved.system(), template, resolved.user(),
+                    resolved.values(), fFormat, fSchema, mode, evalRunId);
+            List<Long> runIds = new ArrayList<>();
+            for (ModelInfo m : selected) runIds.add(repo.insertRun(expId, m.id(), m.providerCode(), m.modelIdentifier(), 1, null, demo));
+            return new Created(expId, runIds);
+        });
+        List<CompletableFuture<Void>> futures = created.runIds().stream()
+                .map(id -> CompletableFuture.runAsync(() -> runner.execute(id, u.workspaceId()), executor)).toList();
+        if (wait) awaitAll(futures, u.workspaceId());
+        return get(u, created.experimentId());
+    }
+
+    public RunView retry(AuthUser u, long runId, boolean wait) {
+        ExperimentRepository.RunRow run = repo.run(runId).orElseThrow(() -> ApiException.notFound("Run"));
+        ExperimentView exp = get(u, run.experimentId());
+        if (exp.userId() != u.id() && !u.isAdmin()) throw ApiException.forbidden("Only the experiment owner can retry its runs");
+        if (run.superseded()) throw ApiException.conflict("This run was already retried; retry the latest attempt");
+        if (!run.status().equals("FAILED") && !run.status().equals("TIMEOUT"))
+            throw ApiException.conflict("Only FAILED or TIMEOUT runs can be retried (status is " + run.status() + ")");
+        models.requireUsable(run.modelId()); // the key may no longer offer it, or an admin switched it off
+        boolean demo = settings.executionMode(u.workspaceId()).equals("DEMO");
+        Long newId = tx.execute(s -> {
+            if (!repo.supersede(runId)) throw ApiException.conflict("This run was already retried; retry the latest attempt");
+            return repo.insertRun(run.experimentId(), run.modelId(), run.providerCode(), run.modelIdentifier(), run.attempt() + 1, runId, demo);
+        });
+        CompletableFuture<Void> f = CompletableFuture.runAsync(() -> runner.execute(newId, u.workspaceId()), executor);
+        if (wait) awaitAll(List.of(f), u.workspaceId());
+        return toView(repo.run(newId).orElseThrow());
+    }
+
+    private void awaitAll(List<CompletableFuture<Void>> futures, long workspaceId) {
+        int timeout = settings.getInt(workspaceId, "execution.timeout_seconds", 60) + 15;
+        try {
+            CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).get(timeout, TimeUnit.SECONDS);
+        } catch (Exception ignored) {
+            // results are persisted per run; the caller sees whatever state each run reached
+        }
+    }
+
+    // ------------------------------------------------------------------ queries
+
+    public boolean canViewAll(AuthUser u) { return u.hasAny(Role.ADMIN, Role.ANALYST); }
+
+    public ExperimentView get(AuthUser u, long id) {
+        ExperimentRepository.ExperimentRow e = repo.find(id).orElseThrow(() -> ApiException.notFound("Experiment"));
+        if (e.userId() != u.id() && !canViewAll(u)) throw ApiException.notFound("Experiment");
+        List<RunView> runs = repo.runs(id).stream().map(this::toView).toList();
+        boolean complete = runs.stream().noneMatch(r -> r.status().equals("PENDING") || r.status().equals("RUNNING"));
+        return new ExperimentView(e.id(), e.title(), e.userId(), e.userName(), e.promptId(), e.promptName(), e.promptVersionId(),
+                e.promptVersionNumber(), e.systemSnapshot(), e.templateSnapshot(), e.resolvedPrompt(), e.variableValues(),
+                e.outputFormat(), e.outputSchema(), e.executionMode(), e.createdAt(), runs, complete);
+    }
+
+    public RunView getRun(AuthUser u, long runId) {
+        ExperimentRepository.RunRow r = repo.run(runId).orElseThrow(() -> ApiException.notFound("Run"));
+        get(u, r.experimentId()); // access check
+        return toView(r);
+    }
+
+    RunView toView(ExperimentRepository.RunRow r) {
+        Map<String, Object> raw = usage.forRun(r.id());
+        Map<String, Object> usageMap = null, costMap = null;
+        if (raw != null) {
+            usageMap = new LinkedHashMap<>();
+            usageMap.put("inputTokens", raw.get("input_tokens"));
+            usageMap.put("outputTokens", raw.get("output_tokens"));
+            usageMap.put("totalTokens", raw.get("total_tokens"));
+            usageMap.put("cachedInputTokens", raw.get("cached_input_tokens"));
+            usageMap.put("reasoningTokens", raw.get("reasoning_tokens"));
+            usageMap.put("source", raw.get("usage_source"));
+            if (raw.get("total_cost") != null) {
+                costMap = new LinkedHashMap<>();
+                costMap.put("totalCost", raw.get("total_cost"));
+                costMap.put("inputCost", raw.get("input_cost"));
+                costMap.put("outputCost", raw.get("output_cost"));
+                costMap.put("currency", raw.get("currency"));
+                costMap.put("basis", raw.get("cost_basis"));
+                costMap.put("pricingVersion", raw.get("pricing_version"));
+                costMap.put("inputRatePerToken", raw.get("input_rate_per_token"));
+                costMap.put("outputRatePerToken", raw.get("output_rate_per_token"));
+                costMap.put("longContextApplied", raw.get("long_context_applied"));
+            }
+        }
+        return new RunView(r.id(), r.modelId(), r.providerCode(), r.modelIdentifier(), r.modelDisplayName(), r.attempt(),
+                r.retryOfRunId(), r.superseded(), r.status(), r.demo(), r.responseText(), r.errorType(), r.errorMessage(),
+                r.latencyMs(), r.structuredOutputMode(), r.jsonParseStatus(), r.jsonParseError(), r.jsonExtractedFromFence(),
+                r.schemaValidationStatus(), r.schemaErrors(), r.providerMetadata(), usageMap, costMap, r.startedAt(), r.completedAt());
+    }
+
+    public record HistoryItem(long id, String title, String userName, Long promptId, String promptName, Integer promptVersionNumber,
+                              String executionMode, String outputFormat, Object createdAt, long runCount, long succeeded,
+                              long failed, long pending, long totalTokens, java.math.BigDecimal totalCost, List<String> models) {}
+
+    public PageResponse<HistoryItem> history(AuthUser u, Long promptId, Long modelId, String status, String q, LocalDate from,
+                                             LocalDate to, boolean mineOnly, Integer page, Integer size) {
+        return history(u, promptId, modelId, status, q, from, to, mineOnly, false, page, size);
+    }
+
+    /** @param includeEvals also list the experiments that LLM eval runs created (left out by default) */
+    public PageResponse<HistoryItem> history(AuthUser u, Long promptId, Long modelId, String status, String q, LocalDate from,
+                                             LocalDate to, boolean mineOnly, boolean includeEvals, Integer page, Integer size) {
+        int p = PageResponse.clampPage(page), s = PageResponse.clampSize(size);
+        StringBuilder where = new StringBuilder(" WHERE u.workspace_id = :ws ");
+        if (!includeEvals) where.append(" AND e.source = 'PLAYGROUND' ");
+        Map<String, Object> params = new HashMap<>();
+        params.put("ws", u.workspaceId());
+        if (mineOnly || !canViewAll(u)) { where.append(" AND e.user_id = :uid "); params.put("uid", u.id()); }
+        if (promptId != null) { where.append(" AND e.prompt_id = :pid "); params.put("pid", promptId); }
+        if (modelId != null) { where.append(" AND EXISTS (SELECT 1 FROM execution_runs r WHERE r.experiment_id = e.id AND r.model_id = :mid) "); params.put("mid", modelId); }
+        if (status != null && !status.isBlank()) {
+            where.append(" AND EXISTS (SELECT 1 FROM execution_runs r WHERE r.experiment_id = e.id AND NOT r.superseded AND r.status = :st) ");
+            params.put("st", status.toUpperCase());
+        }
+        if (q != null && !q.isBlank()) { where.append(" AND e.title ILIKE :q "); params.put("q", "%" + q.trim() + "%"); }
+        if (from != null) { where.append(" AND e.created_at >= :from "); params.put("from", from.atStartOfDay().atOffset(ZoneOffset.UTC)); }
+        if (to != null) { where.append(" AND e.created_at < :to "); params.put("to", to.plusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC)); }
+        String base = " FROM experiments e JOIN users u ON u.id = e.user_id LEFT JOIN prompts p ON p.id = e.prompt_id "
+                + "LEFT JOIN prompt_versions pv ON pv.id = e.prompt_version_id " + where;
+        long total = jdbc.sql("SELECT count(*)" + base).params(params).query(Long.class).single();
+        List<HistoryItem> items = jdbc.sql("""
+                SELECT e.id, e.title, u.display_name, e.prompt_id, p.name, pv.version_number, e.execution_mode, e.output_format, e.created_at,
+                  (SELECT count(*) FROM execution_runs r WHERE r.experiment_id = e.id AND NOT r.superseded) AS run_count,
+                  (SELECT count(*) FROM execution_runs r WHERE r.experiment_id = e.id AND NOT r.superseded AND r.status = 'SUCCEEDED') AS ok,
+                  (SELECT count(*) FROM execution_runs r WHERE r.experiment_id = e.id AND NOT r.superseded AND r.status IN ('FAILED','TIMEOUT')) AS bad,
+                  (SELECT count(*) FROM execution_runs r WHERE r.experiment_id = e.id AND NOT r.superseded AND r.status IN ('PENDING','RUNNING')) AS pend,
+                  (SELECT COALESCE(sum(ur.total_tokens),0) FROM usage_records ur JOIN execution_runs r ON r.id = ur.execution_run_id WHERE r.experiment_id = e.id) AS tokens,
+                  (SELECT COALESCE(sum(cr.total_cost),0) FROM cost_records cr JOIN usage_records ur ON ur.id = cr.usage_record_id
+                     JOIN execution_runs r ON r.id = ur.execution_run_id WHERE r.experiment_id = e.id) AS cost,
+                  (SELECT string_agg(DISTINCT r.model_identifier, ',') FROM execution_runs r WHERE r.experiment_id = e.id) AS models
+                """ + base + " ORDER BY e.created_at DESC, e.id DESC LIMIT :lim OFFSET :off")
+                .params(params).param("lim", s).param("off", p * s)
+                .query((rs, i) -> new HistoryItem(rs.getLong(1), rs.getString(2), rs.getString(3), (Long) rs.getObject(4), rs.getString(5),
+                        (Integer) rs.getObject(6), rs.getString(7), rs.getString(8), rs.getObject(9, java.time.OffsetDateTime.class),
+                        rs.getLong(10), rs.getLong(11), rs.getLong(12), rs.getLong(13), rs.getLong(14), rs.getBigDecimal(15),
+                        rs.getString(16) == null ? List.of() : List.of(rs.getString(16).split(","))))
+                .list();
+        return PageResponse.of(items, p, s, total);
+    }
+}

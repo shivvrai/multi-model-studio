@@ -1,0 +1,22 @@
+spring:
+  datasource:
+    url: ${PROMPTLAB_TEST_DB_URL:jdbc:postgresql://localhost:5432/promptlab_test}
+    username: ${PROMPTLAB_DB_USER:promptlab}
+    password: ${PROMPTLAB_DB_PASSWORD:promptlab}
+  flyway:
+    clean-disabled: false
+    clean-on-validation-error: false
+promptlab:
+  mode: demo
+  # never let a developer's real keys leak into the automated suite
+  openai-api-key: ""
+  anthropic-api-key: ""
+  openai-models: ""
+  anthropic-models: ""
+  anthropic-base-url: ""
+  model-sync-on-startup: false
+  seed-demo-users: true
+  demo-password: demo1234
+logging:
+  level:
+    root: WARN

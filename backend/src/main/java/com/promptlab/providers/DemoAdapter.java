@@ -1,0 +1,178 @@
+package com.promptlab.providers;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.promptlab.common.Jsons;
+import org.springframework.stereotype.Component;
+
+import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Deterministic, offline stand-in used in DEMO mode for every provider. Output is always labelled as simulated and
+ * usage is marked DEMO. Never used in LIVE mode.
+ *
+ * Failure injection for demos: put [[demo:fail]], [[demo:fail:openai]], [[demo:timeout]] or [[demo:timeout:anthropic]]
+ * in the prompt to make (some) simulated calls fail. [[demo:flaky:PROVIDER]] fails only the first attempt, so the
+ * per-model Retry button can be demonstrated.
+ */
+@Component
+public class DemoAdapter implements ModelAdapter {
+    private static final Pattern INJECT = Pattern.compile("\\[\\[demo:(fail|flaky|timeout)(?::([a-z0-9._-]+))?]]");
+
+    @Override public String providerCode() { return "demo"; }
+
+    @Override
+    public ProviderResult execute(ProviderRequest r) {
+        String all = (r.system() == null ? "" : r.system()) + "\n" + String.join("\n", r.messages().stream().map(ChatMessage::content).toList());
+        Matcher m = INJECT.matcher(all);
+        while (m.find()) {
+            String target = m.group(2);
+            if (target == null || target.equals(r.providerCode()) || target.equals(r.modelIdentifier())) {
+                if (m.group(1).equals("flaky") && r.attempt() > 1) continue;
+                if (m.group(1).equals("timeout")) {
+                    sleep(60_000); // the gateway's timeout cancels this
+                }
+                throw new ProviderException(ProviderException.Type.PROVIDER_ERROR,
+                        "Simulated provider failure for " + r.modelIdentifier() + " (demo failure injection)");
+            }
+        }
+        List<ChatMessage> msgs = Conversations.normalize(r.messages());
+        String last = msgs.get(msgs.size() - 1).content();
+        long seed = Objects.hash(r.modelIdentifier(), all);
+        sleep(150 + Math.floorMod(seed, 450));
+
+        String text;
+        String mode = "NONE";
+        if (r.wantsJson()) {
+            mode = r.schema() != null && r.supportsNativeJsonSchema() ? "NATIVE_SCHEMA" : (r.supportsJsonMode() ? "JSON_MODE" : "PROMPT_ONLY");
+            JsonNode out = r.schema() != null ? fromSchema(r.schema(), all, seed, 0) : defaultJson(r, last);
+            text = Jsons.write(out);
+        } else {
+            text = chatText(r, msgs, last);
+        }
+        TokenUsage usage = new TokenUsage(TokenUsage.estimateTokens(all), TokenUsage.estimateTokens(text), 0, 0, UsageSource.DEMO);
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("simulated", true);
+        meta.put("note", "DEMO mode: deterministic simulated output. No provider was called and nothing was billed.");
+        return new ProviderResult(text, usage, mode, meta, true);
+    }
+
+    private static String chatText(ProviderRequest r, List<ChatMessage> msgs, String last) {
+        int earlier = msgs.size() - 1;
+        List<String> memoryLines = new ArrayList<>();
+        if (r.system() != null) {
+            for (String line : r.system().split("\n")) if (line.startsWith("- [")) memoryLines.add(line.substring(2));
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("[SIMULATED ").append(r.modelIdentifier()).append(" response: demo mode, no provider was called]\n\n");
+        sb.append("I can see ").append(earlier).append(" earlier message(s) from this thread");
+        sb.append(memoryLines.isEmpty() ? " and no saved memories.\n" : " and " + memoryLines.size() + " saved memory item(s):\n");
+        memoryLines.stream().limit(5).forEach(l -> sb.append("  • ").append(truncate(l, 160)).append('\n'));
+        if (earlier > 0) {
+            ChatMessage prev = msgs.get(msgs.size() - 2);
+            sb.append("\nThe previous turn (").append(prev.role()).append(") said: \"").append(truncate(prev.content(), 160)).append("\"\n");
+        }
+        sb.append("\nYou asked: \"").append(truncate(last, 200)).append("\"\n");
+        sb.append("\nA live model would answer here. Switch the workspace to LIVE mode with API keys to get real responses.");
+        return sb.toString();
+    }
+
+    private static JsonNode defaultJson(ProviderRequest r, String last) {
+        ObjectNode o = Jsons.MAPPER.createObjectNode();
+        o.put("simulated", true);
+        o.put("model", r.modelIdentifier());
+        o.put("summary", truncate(last, 120));
+        return o;
+    }
+
+    /** Builds a schema-conforming value, preferring "Field Name: value" pairs found in the prompt text. */
+    static JsonNode fromSchema(JsonNode schema, String source, long seed, int depth) {
+        String type = schema.path("type").isArray() ? schema.path("type").path(0).asText() : schema.path("type").asText("object");
+        // seed-based pick, so simulated models disagree on enum fields (useful when comparing models or running evals in DEMO mode)
+        if (schema.has("enum") && schema.path("enum").isArray() && !schema.path("enum").isEmpty())
+            return schema.path("enum").path(Math.floorMod(seed, schema.path("enum").size()));
+        if (schema.has("const")) return schema.path("const");
+        switch (type) {
+            case "object" -> {
+                ObjectNode o = Jsons.MAPPER.createObjectNode();
+                JsonNode props = schema.path("properties");
+                Iterator<Map.Entry<String, JsonNode>> it = props.fields();
+                while (it.hasNext()) {
+                    var e = it.next();
+                    JsonNode ps = e.getValue();
+                    String found = depth < 3 ? findValue(source, e.getKey()) : null;
+                    String pt = ps.path("type").isArray() ? ps.path("type").path(0).asText() : ps.path("type").asText("string");
+                    if (found != null && (pt.equals("string") && !ps.has("enum"))) {
+                        o.put(e.getKey(), found);
+                    } else if (found != null && (pt.equals("number") || pt.equals("integer"))) {
+                        String digits = found.replaceAll("[^0-9.\\-]", "");
+                        try {
+                            if (pt.equals("integer")) o.put(e.getKey(), (long) Double.parseDouble(digits));
+                            else o.put(e.getKey(), Double.parseDouble(digits));
+                        } catch (NumberFormatException ex) {
+                            o.set(e.getKey(), fromSchema(ps, source, seed + e.getKey().hashCode(), depth + 1));
+                        }
+                    } else {
+                        o.set(e.getKey(), fromSchema(ps, source, seed + e.getKey().hashCode(), depth + 1));
+                    }
+                }
+                return o;
+            }
+            case "array" -> {
+                ArrayNode a = Jsons.MAPPER.createArrayNode();
+                int min = Math.max(1, schema.path("minItems").asInt(1));
+                for (int i = 0; i < Math.min(min, 3); i++) a.add(fromSchema(schema.path("items"), source, seed + i, depth + 1));
+                return a;
+            }
+            case "integer" -> {
+                long min = schema.path("minimum").asLong(0);
+                long max = schema.has("maximum") ? schema.path("maximum").asLong() : min + 999;
+                return Jsons.MAPPER.getNodeFactory().numberNode(min + Math.floorMod(seed, Math.max(1, max - min + 1)));
+            }
+            case "number" -> {
+                double min = schema.path("minimum").asDouble(0);
+                double max = schema.has("maximum") ? schema.path("maximum").asDouble() : min + 100000;
+                // stay inside [minimum, maximum] so bounded fields such as a 0..1 confidence validate
+                double v = min + (max - min) * (Math.floorMod(seed, 1000) / 1000.0);
+                return Jsons.MAPPER.getNodeFactory().numberNode(Math.round(v * 100) / 100.0);
+            }
+            case "boolean" -> { return Jsons.MAPPER.getNodeFactory().booleanNode(seed % 2 == 0); }
+            case "null" -> { return Jsons.MAPPER.getNodeFactory().nullNode(); }
+            default -> {
+                String fmt = schema.path("format").asText("");
+                if (fmt.equals("date")) return Jsons.MAPPER.getNodeFactory().textNode("2025-03-31");
+                return Jsons.MAPPER.getNodeFactory().textNode("demo-value");
+            }
+        }
+    }
+
+    /** Looks for "employee_name" as "Employee Name: X" / "employee name - X" / "employee_name = X" in the prompt. */
+    static String findValue(String source, String key) {
+        String words = key.replaceAll("([a-z])([A-Z])", "$1 $2").replace('_', ' ').trim();
+        String pattern = "(?im)^[\\s\\-*•]*" + Pattern.quote(words).replace(" ", "\\E[\\s_]+\\Q") + "\\s*[:=\\-]\\s*(.+)$";
+        try {
+            Matcher m = Pattern.compile(pattern).matcher(source);
+            if (m.find()) return m.group(1).trim();
+        } catch (RuntimeException ignored) {
+            // fall through
+        }
+        return null;
+    }
+
+    private static String truncate(String s, int n) {
+        String one = s.replaceAll("\\s+", " ").trim();
+        return one.length() <= n ? one : one.substring(0, n - 1) + "…";
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ProviderException(ProviderException.Type.TIMEOUT, "Simulated call was cancelled");
+        }
+    }
+}

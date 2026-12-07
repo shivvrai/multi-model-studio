@@ -1,0 +1,477 @@
+export type Role = "ADMIN" | "PROMPT_CREATOR" | "PROMPT_WRITER" | "CONSUMER" | "ANALYST";
+
+export interface Me {
+  id: number;
+  username: string;
+  displayName: string;
+  roles: Role[];
+  executionMode: "DEMO" | "LIVE";
+}
+
+export interface Page<T> {
+  items: T[];
+  page: number;
+  size: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface Pricing {
+  id: number;
+  version: number;
+  inputPricePerMtok: number;
+  outputPricePerMtok: number;
+  cachedInputPricePerMtok: number | null;
+  longContextThresholdTokens: number | null;
+  longInputPricePerMtok: number | null;
+  longOutputPricePerMtok: number | null;
+  currency: string;
+  sourceUrl: string | null;
+  verifiedOn: string | null;
+  notes: string | null;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface Model {
+  id: number;
+  providerCode: string;
+  modelIdentifier: string;
+  displayName: string;
+  supportsNativeJsonSchema: boolean;
+  supportsJsonMode: boolean;
+  supportsEffort: boolean;
+  contextWindowTokens: number;
+  maxOutputTokens: number;
+  /** switched on by an admin */
+  enabled: boolean;
+  /** offered by the current API key (false when the key is missing or no longer lists it) */
+  available: boolean;
+  /** enabled && available: can be picked for a run */
+  usable: boolean;
+  /** DISCOVERED (listed by the key), CONFIGURED (pinned in OPENAI_MODELS / ANTHROPIC_MODELS) or MANUAL (added by an admin) */
+  source: "DISCOVERED" | "CONFIGURED" | "MANUAL";
+  lastSyncedAt: string | null;
+  notes: string | null;
+  activePricing: Pricing | null;
+}
+
+export interface ProviderSync {
+  provider: string;
+  keyConfigured: boolean;
+  status: "OK" | "WARNING" | "ERROR" | "NO_KEY";
+  message: string;
+  pinned: string[];
+  found: number;
+  added: number;
+  updated: number;
+  markedUnavailable: number;
+  priced: number;
+  models: string[];
+}
+
+export interface SyncResult {
+  startedAt: string;
+  finishedAt: string;
+  providers: ProviderSync[];
+}
+
+export interface PromptVariable {
+  name: string;
+  description?: string | null;
+  required: boolean;
+  defaultValue?: string | null;
+}
+
+export interface PromptVersion {
+  id: number;
+  versionNumber: number;
+  systemInstructions: string;
+  userTemplate: string;
+  variables: PromptVariable[];
+  outputFormat: "TEXT" | "JSON";
+  outputSchema: any;
+  changeNote: string | null;
+  createdAt: string;
+}
+
+export interface Prompt {
+  id: number;
+  name: string;
+  description: string | null;
+  status: "DRAFT" | "APPROVED" | "ARCHIVED";
+  ownerId: number;
+  ownerName: string;
+  currentVersion: PromptVersion | null;
+  canEdit: boolean;
+  canExecute: boolean;
+  updatedAt: string;
+}
+
+export interface Run {
+  id: number;
+  modelId: number;
+  providerCode: string;
+  modelIdentifier: string;
+  modelDisplayName: string;
+  attempt: number;
+  retryOfRunId: number | null;
+  superseded: boolean;
+  status: "PENDING" | "RUNNING" | "SUCCEEDED" | "FAILED" | "TIMEOUT";
+  demo: boolean;
+  responseText: string | null;
+  errorType: string | null;
+  errorMessage: string | null;
+  latencyMs: number | null;
+  structuredOutputMode: string | null;
+  jsonParseStatus: string;
+  jsonParseError: string | null;
+  jsonExtractedFromCodeFence: boolean;
+  schemaValidationStatus: string;
+  schemaErrors: string[] | null;
+  providerMetadata: Record<string, unknown> | null;
+  usage: { inputTokens: number; outputTokens: number; totalTokens: number; cachedInputTokens: number; reasoningTokens: number; source: string } | null;
+  cost: { totalCost: number; inputCost: number; outputCost: number; currency: string; basis: string; pricingVersion: number; longContextApplied: boolean } | null;
+}
+
+export interface Experiment {
+  id: number;
+  title: string;
+  userId: number;
+  userName: string;
+  promptId: number | null;
+  promptName: string | null;
+  promptVersionNumber: number | null;
+  systemSnapshot: string;
+  templateSnapshot: string;
+  resolvedPrompt: string;
+  variableValues: Record<string, string>;
+  outputFormat: "TEXT" | "JSON";
+  outputSchema: any;
+  executionMode: "DEMO" | "LIVE";
+  createdAt: string;
+  runs: Run[];
+  complete: boolean;
+}
+
+export type Scope = "USER" | "PROJECT" | "WORKSPACE" | "THREAD";
+export type Category = "PREFERENCE" | "PROJECT_FACT" | "DECISION" | "CONSTRAINT" | "OPEN_TASK" | "REFERENCE" | "NOTE";
+export const SCOPES: Scope[] = ["USER", "PROJECT", "WORKSPACE", "THREAD"];
+export const CATEGORIES: Category[] = ["PREFERENCE", "PROJECT_FACT", "DECISION", "CONSTRAINT", "OPEN_TASK", "REFERENCE", "NOTE"];
+
+export interface Memory {
+  id: number;
+  scope: Scope;
+  category: Category;
+  content: string;
+  pinned: boolean;
+  active: boolean;
+  source: string;
+  projectId: number | null;
+  projectName: string | null;
+  threadId: number | null;
+  ownerName: string;
+  canEdit: boolean;
+  updatedAt: string;
+}
+
+export interface Thread {
+  id: number;
+  title: string;
+  summary: string;
+  projectId: number | null;
+  projectName: string | null;
+  messageCount: number;
+  lastModel: string | null;
+  updatedAt: string;
+}
+
+export interface ContextSummary {
+  historyMessages: number;
+  relevantMessages: number;
+  memories: number;
+  threadSummaryUsed: boolean;
+  olderMessagesRetrieved: boolean;
+  approxChars: number;
+  approxTokens: number;
+  charBudget: number;
+  trimmed: boolean;
+  duplicatesRemoved: number;
+  notes: string[];
+}
+
+export interface Message {
+  id: number;
+  threadId: number;
+  role: "USER" | "ASSISTANT";
+  content: string;
+  status: "COMPLETE" | "FAILED";
+  errorMessage: string | null;
+  modelId: number | null;
+  providerCode: string | null;
+  modelIdentifier: string | null;
+  demo: boolean;
+  source: "APP" | "MCP";
+  externalClient: string | null;
+  latencyMs: number | null;
+  contextSummary: ContextSummary | null;
+  createdAt: string;
+  usage?: { inputTokens: number; outputTokens: number; totalTokens: number; source: string; totalCost: number | null; costBasis: string | null } | null;
+}
+
+export interface Project {
+  id: number;
+  name: string;
+  description: string | null;
+  memberIds: number[];
+}
+
+// ---------------------------------------------------------------- LLM evals
+
+export type CheckType = "json_valid" | "schema_valid" | "field_equals" | "field_in_range" | "contains" | "not_contains"
+  | "regex" | "max_latency_ms" | "max_cost_usd" | "llm_judge";
+
+export interface EvalCheck {
+  type: CheckType;
+  path?: string;
+  value?: unknown;
+  min?: number;
+  max?: number;
+  pattern?: string;
+  caseSensitive?: boolean;
+  criteria?: string;
+  minScore?: number;
+}
+
+export interface CheckResult {
+  type: string;
+  label: string;
+  status: "PASS" | "FAIL" | "SKIPPED" | "ERROR";
+  detail: string;
+}
+
+export interface EvalSuite {
+  id: number;
+  promptId: number;
+  promptName: string;
+  promptStatus: string;
+  name: string;
+  description: string | null;
+  createdBy: number;
+  createdByName: string;
+  caseCount: number;
+  runCount: number;
+  lastRun: { id: number; status: string; executionMode: string; passRate: number | null; createdAt: string } | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EvalCase {
+  id: number;
+  suiteId: number;
+  name: string;
+  variableValues: Record<string, string>;
+  expectedOutput: string | null;
+  checks: EvalCheck[];
+  position: number;
+}
+
+export interface EvalRunSummary {
+  id: number;
+  suiteId: number;
+  status: "RUNNING" | "COMPLETED" | "FAILED";
+  executionMode: "DEMO" | "LIVE";
+  promptVersionNumber: number;
+  userId: number;
+  userName: string;
+  modelIds: number[];
+  judgeModelId: number | null;
+  judgeModelName: string | null;
+  caseCount: number;
+  resultsDone: number;
+  resultsExpected: number;
+  passRate: number | null;
+  errorMessage: string | null;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export interface EvalSuiteDetail {
+  suite: EvalSuite;
+  promptVersionNumber: number;
+  variables: PromptVariable[];
+  outputFormat: "TEXT" | "JSON";
+  hasSchema: boolean;
+  canManage: boolean;
+  canRun: boolean;
+  cases: EvalCase[];
+  runs: EvalRunSummary[];
+}
+
+export interface ModelScore {
+  rank: number;
+  modelId: number;
+  providerCode: string;
+  modelIdentifier: string;
+  displayName: string;
+  cases: number;
+  passed: number;
+  passRate: number | null;
+  avgScore: number | null;
+  avgJudgeScore: number | null;
+  avgLatencyMs: number | null;
+  totalTokens: number;
+  totalCost: number;
+  failedCalls: number;
+}
+
+export interface EvalCell {
+  modelId: number;
+  passed: boolean;
+  score: number;
+  checks: CheckResult[];
+  judgeScore: number | null;
+  judgeReason: string | null;
+  runId: number | null;
+  runStatus: string | null;
+  output: string | null;
+  latencyMs: number | null;
+  cost: number | null;
+  experimentId: number | null;
+}
+
+export interface EvalRunDetail {
+  run: EvalRunSummary;
+  suiteId: number;
+  suiteName: string;
+  promptId: number;
+  promptName: string;
+  leaderboard: ModelScore[];
+  cases: { caseId: number; name: string; variableValues: Record<string, string>; expectedOutput: string | null; results: EvalCell[] }[];
+  judgeUsage: { calls: number; totalTokens: number; totalCost: number };
+}
+
+// ---- Compare chat (several models answer the same questions; graded without a golden set)
+export interface CompareUsage {
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  totalCost: number | null;
+  source: "PROVIDER" | "ESTIMATED" | "DEMO";
+  costBasis: string | null;
+}
+
+export interface CompareSession {
+  id: number;
+  ownerId: number;
+  ownerName: string;
+  title: string;
+  systemPrompt: string;
+  modelIds: number[];
+  judgeModelId: number | null;
+  archived: boolean;
+  turnCount: number;
+  goldenCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CompareReply {
+  id: number;
+  turnId: number;
+  modelId: number;
+  providerCode: string;
+  modelIdentifier: string;
+  modelDisplayName: string;
+  status: "RUNNING" | "COMPLETE" | "FAILED";
+  content: string;
+  originalContent: string | null;
+  edited: boolean;
+  editedAt: string | null;
+  errorMessage: string | null;
+  latencyMs: number | null;
+  attempt: number;
+  demo: boolean;
+  judgeScore: number | null;
+  judgeReason: string | null;
+  userRating: 1 | -1 | null;
+  usage: CompareUsage | null;
+}
+
+export interface CompareTurn {
+  id: number;
+  sessionId: number;
+  question: string;
+  isManual: boolean;
+  bestModelId: number | null;
+  goldenSource: "NONE" | "MODEL" | "EDITED" | "MANUAL";
+  goldenAnswer: string | null;
+  goldenUpdatedAt: string | null;
+  judgeStatus: "NONE" | "DONE" | "FAILED";
+  judgeModelId: number | null;
+  judgeBestModelId: number | null;
+  judgeSummary: string | null;
+  judgeError: string | null;
+  judgeUsage: CompareUsage | null;
+  createdAt: string;
+  replies: CompareReply[];
+}
+
+export interface CompareSessionDetail {
+  session: CompareSession;
+  models: Model[];
+  judgeModel: Model | null;
+  turns: CompareTurn[];
+}
+
+export interface CompareModelStats {
+  modelId: number;
+  providerCode: string;
+  modelIdentifier: string;
+  displayName: string;
+  answers: number;
+  failed: number;
+  avgLatencyMs: number | null;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  cost: number;
+  avgJudgeScore: number | null;
+  judged: number;
+  judgeWins: number;
+  userBestPicks: number;
+  thumbsUp: number;
+  thumbsDown: number;
+  avgAnswerChars: number | null;
+}
+
+export interface CompareStats {
+  sessions: number;
+  turns: number;
+  judgedTurns: number;
+  goldenTurns: number;
+  agreementTurns: number;
+  /** share of turns (with both a user pick and a judge verdict) where the judge picked the same answer as the user */
+  judgeUserAgreement: number | null;
+  judgeCalls: number;
+  judgeTokens: number;
+  judgeCost: number;
+  models: CompareModelStats[];
+}
+
+export interface GoldenItem {
+  turnId: number;
+  sessionId: number;
+  sessionTitle: string;
+  earlierQuestions: string[];
+  question: string;
+  bestModelId: number | null;
+  bestModelName: string;
+  goldenSource: "MODEL" | "EDITED" | "MANUAL";
+  edited: boolean;
+  originalContent: string | null;
+  referenceAnswer: string;
+  judgeScore: number | null;
+  createdAt: string | null;
+}

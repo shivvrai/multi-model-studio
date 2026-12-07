@@ -1,0 +1,64 @@
+{
+  "name": "Support ticket triage",
+  "description": "Routes a FICTIONAL customer support ticket: category, priority, sentiment and a one-line summary as JSON.",
+  "status": "APPROVED",
+  "systemInstructions": "You triage support tickets for a fictional fintech app. Pick exactly one value for each enum field. Respond with JSON only.",
+  "userTemplate": "Triage this support ticket.\n\n---\n{{ticket_text}}\n---",
+  "variables": [
+    {
+      "name": "ticket_text",
+      "description": "Synthetic support ticket",
+      "required": true,
+      "defaultValue": "SYNTHETIC TICKET #T-1042 (demo data)\nFrom: Priya Nair (fictional)\nSubject: Charged twice for my annual plan\nMessage: I upgraded to the annual plan yesterday and my card was charged twice (2 x 4999). The app still shows the monthly plan. Please refund the duplicate charge today, this is really frustrating."
+    }
+  ],
+  "outputFormat": "JSON",
+  "outputSchema": {
+    "type": "object",
+    "required": [
+      "category",
+      "priority",
+      "sentiment",
+      "summary",
+      "needs_human"
+    ],
+    "properties": {
+      "category": {
+        "type": "string",
+        "enum": [
+          "billing",
+          "technical",
+          "account",
+          "feedback",
+          "other"
+        ]
+      },
+      "priority": {
+        "type": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high",
+          "urgent"
+        ]
+      },
+      "sentiment": {
+        "type": "string",
+        "enum": [
+          "positive",
+          "neutral",
+          "negative"
+        ]
+      },
+      "summary": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "needs_human": {
+        "type": "boolean"
+      }
+    },
+    "additionalProperties": false
+  }
+}

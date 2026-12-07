@@ -1,0 +1,374 @@
+{
+  "_comment": "Standard-tier text prices in USD per 1M tokens, copied from the official pricing pages. This file never creates models: it only fills in the price of a model that your API key lists. Models not listed here run without a price until an admin adds one in Model Registry.",
+  "entries": [
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Fable 5.2"
+      ],
+      "ids": [
+        "claude-fable-5-2"
+      ],
+      "input": 8,
+      "cachedInput": 0.2,
+      "output": 40,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Opus 5.5"
+      ],
+      "ids": [
+        "claude-opus-5-5"
+      ],
+      "input": 4,
+      "cachedInput": 0.2,
+      "output": 20,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Sonnet 5.5"
+      ],
+      "ids": [
+        "claude-sonnet-5-5"
+      ],
+      "input": 2,
+      "cachedInput": 0.1,
+      "output": 10,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Haiku 5.5"
+      ],
+      "ids": [
+        "claude-haiku-5-5"
+      ],
+      "input": 0.1,
+      "cachedInput": 0.01,
+      "output": 0.5,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06",
+      "longContextThresholdTokens": 100000,
+      "longInput": 0.5,
+      "longOutput": 2.5
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Mythos 5.2"
+      ],
+      "ids": [
+        "claude-mythos-5-2"
+      ],
+      "input": 8,
+      "cachedInput": 0.2,
+      "output": 40,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Fable 5.1"
+      ],
+      "ids": [
+        "claude-fable-5-1"
+      ],
+      "input": 10,
+      "cachedInput": 0.25,
+      "output": 50,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Mythos 5.1"
+      ],
+      "ids": [
+        "claude-mythos-5-1"
+      ],
+      "input": 10,
+      "cachedInput": 0.25,
+      "output": 50,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Fable 5"
+      ],
+      "ids": [
+        "claude-fable-5"
+      ],
+      "input": 10,
+      "cachedInput": 1,
+      "output": 50,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Mythos 5"
+      ],
+      "ids": [
+        "claude-mythos-5"
+      ],
+      "input": 10,
+      "cachedInput": 1,
+      "output": 50,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Opus 5"
+      ],
+      "ids": [
+        "claude-opus-5"
+      ],
+      "input": 5,
+      "cachedInput": 0.5,
+      "output": 25,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Opus 4.8"
+      ],
+      "ids": [
+        "claude-opus-4-8"
+      ],
+      "input": 5,
+      "cachedInput": 0.5,
+      "output": 25,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Opus 4.7"
+      ],
+      "ids": [
+        "claude-opus-4-7"
+      ],
+      "input": 5,
+      "cachedInput": 0.5,
+      "output": 25,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Opus 4.6"
+      ],
+      "ids": [
+        "claude-opus-4-6"
+      ],
+      "input": 5,
+      "cachedInput": 0.5,
+      "output": 25,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Opus 4.5"
+      ],
+      "ids": [
+        "claude-opus-4-5"
+      ],
+      "input": 5,
+      "cachedInput": 0.5,
+      "output": 25,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Opus 4.1"
+      ],
+      "ids": [
+        "claude-opus-4-1"
+      ],
+      "input": 15,
+      "cachedInput": 1.5,
+      "output": 75,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Opus 4"
+      ],
+      "ids": [
+        "claude-opus-4"
+      ],
+      "input": 15,
+      "cachedInput": 1.5,
+      "output": 75,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Sonnet 5"
+      ],
+      "ids": [
+        "claude-sonnet-5"
+      ],
+      "input": 2,
+      "cachedInput": 0.2,
+      "output": 10,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Sonnet 4.6"
+      ],
+      "ids": [
+        "claude-sonnet-4-6"
+      ],
+      "input": 3,
+      "cachedInput": 0.3,
+      "output": 15,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Sonnet 4.5"
+      ],
+      "ids": [
+        "claude-sonnet-4-5"
+      ],
+      "input": 3,
+      "cachedInput": 0.3,
+      "output": 15,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Sonnet 4"
+      ],
+      "ids": [
+        "claude-sonnet-4"
+      ],
+      "input": 3,
+      "cachedInput": 0.3,
+      "output": 15,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "anthropic",
+      "displayNames": [
+        "Claude Haiku 4.5"
+      ],
+      "ids": [
+        "claude-haiku-4-5"
+      ],
+      "input": 1,
+      "cachedInput": 0.1,
+      "output": 5,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "openai",
+      "displayNames": [],
+      "ids": [
+        "gpt-6.2-astra"
+      ],
+      "input": 8.0,
+      "cachedInput": 0.4,
+      "output": 40.0,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "openai",
+      "displayNames": [],
+      "ids": [
+        "gpt-6.2-sol"
+      ],
+      "input": 2.0,
+      "cachedInput": 0.1,
+      "output": 10.0,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "openai",
+      "displayNames": [],
+      "ids": [
+        "gpt-6-astra"
+      ],
+      "input": 10.0,
+      "cachedInput": 1.0,
+      "output": 50.0,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "openai",
+      "displayNames": [],
+      "ids": [
+        "gpt-6.1-sol"
+      ],
+      "input": 2.0,
+      "cachedInput": 0.1,
+      "output": 10.0,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "verifiedOn": "2026-12-06"
+    },
+    {
+      "provider": "openai",
+      "displayNames": [],
+      "ids": [
+        "gpt-6-luna"
+      ],
+      "input": 0.1,
+      "cachedInput": 0.01,
+      "output": 0.5,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "verifiedOn": "2026-12-05"
+    },
+    {
+      "provider": "openai",
+      "displayNames": [],
+      "ids": [
+        "gpt-5-nano"
+      ],
+      "input": 0.05,
+      "cachedInput": 0.005,
+      "output": 0.4,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "verifiedOn": "2026-12-05"
+    }
+  ]
+}
