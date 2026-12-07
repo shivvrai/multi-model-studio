@@ -134,7 +134,7 @@ public class ExperimentRunner {
             Map<String, Object> meta = new LinkedHashMap<>();
             if (e.httpStatus() != null) meta.put("httpStatus", e.httpStatus());
             repo.markFailed(runId, status, e.type().name(), e.getMessage(), latency, meta);
-            log.info("Run {} ({}/{}) {}: {}", runId, model.providerCode(), model.modelIdentifier(), status, e.type());
+            log.info("Run {} ({}/{}) {}: {} - {}", runId, model.providerCode(), model.modelIdentifier(), status, e.type(), e.getMessage());
         } catch (RuntimeException e) {
             int latency = (int) ((System.nanoTime() - start) / 1_000_000);
             repo.markFailed(runId, "FAILED", "INTERNAL_ERROR", "Unexpected error while executing the run", latency, Map.of());

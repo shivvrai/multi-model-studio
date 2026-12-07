@@ -610,7 +610,7 @@ public class CompareChatService {
             }
         } catch (ProviderException e) {
             fail(r.id(), e.type() + ": " + e.getMessage(), (int) ((System.nanoTime() - start) / 1_000_000), ttftRef.get(), demo);
-            log.info("Compare chat answer {} ({}/{}) failed: {}", r.id(), model.providerCode(), model.modelIdentifier(), e.type());
+            log.info("Compare chat answer {} ({}/{}) failed: {} - {}", r.id(), model.providerCode(), model.modelIdentifier(), e.type(), e.getMessage());
         } catch (RuntimeException e) {
             fail(r.id(), "INTERNAL_ERROR: unexpected error while asking the model", (int) ((System.nanoTime() - start) / 1_000_000), ttftRef.get(), demo);
             log.error("Compare chat answer {} failed unexpectedly: {}", r.id(), e.toString());

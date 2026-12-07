@@ -229,4 +229,13 @@ class ProviderRetryTest {
             midErr.stop(0);
         }
     }
+
+    @Test
+    void openAiExtractsArrayWrappedUpstreamErrorMessages() {
+        OpenAiAdapter adapter = new OpenAiAdapter(props("http://127.0.0.1:1", null), 0, 10, 100, ms -> {});
+        String geminiStyle503 = "[{\"error\":{\"code\":503,\"message\":\"The model is currently experiencing high demand.\",\"status\":\"UNAVAILABLE\"}}]";
+        assertThatThrownBy(() -> adapter.parse(req("openai", "models/gemini-3.1-flash-lite"), 503, geminiStyle503, "NONE"))
+                .isInstanceOf(ProviderException.class)
+                .hasMessageContaining("currently experiencing high demand");
+    }
 }

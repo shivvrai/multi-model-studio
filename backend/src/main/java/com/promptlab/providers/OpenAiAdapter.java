@@ -237,11 +237,17 @@ public class OpenAiAdapter implements ModelAdapter {
     private ProviderException parseErrorStatus(int status, String raw) {
         try {
             JsonNode json = Jsons.MAPPER.readTree(raw);
-            String msg = json.path("error").path("message").asText("HTTP " + status);
-            return new ProviderException(mapStatus(status), "OpenAI: " + msg, status, null);
+            return new ProviderException(mapStatus(status), "OpenAI: " + extractErrorMessage(status, json), status, null);
         } catch (Exception e) {
             return new ProviderException(ProviderException.Type.PROVIDER_ERROR, "OpenAI returned HTTP " + status + " with a non-JSON body", status, e);
         }
+    }
+
+    private static String extractErrorMessage(int status, JsonNode json) {
+        JsonNode root = json.isArray() && !json.isEmpty() ? json.path(0) : json;
+        String msg = root.path("error").path("message").asText("");
+        if (msg.isBlank()) msg = root.path("message").asText("");
+        return msg.isBlank() ? "HTTP " + status : msg;
     }
 
     private static TokenUsage toUsage(JsonNode u) {
@@ -282,15 +288,14 @@ public class OpenAiAdapter implements ModelAdapter {
     }
 
     ProviderResult parse(ProviderRequest r, int status, String raw, String mode) {
+        if (status >= 400) {
+            throw parseErrorStatus(status, raw);
+        }
         JsonNode json;
         try {
             json = Jsons.MAPPER.readTree(raw);
         } catch (Exception e) {
             throw new ProviderException(ProviderException.Type.PROVIDER_ERROR, "OpenAI returned HTTP " + status + " with a non-JSON body", status, e);
-        }
-        if (status >= 400) {
-            String msg = json.path("error").path("message").asText("HTTP " + status);
-            throw new ProviderException(mapStatus(status), "OpenAI: " + msg, status, null);
         }
         JsonNode choice = json.path("choices").path(0);
         JsonNode message = choice.path("message");
