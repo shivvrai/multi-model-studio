@@ -23,3 +23,23 @@ export function providerLabel(code: string): string {
   if (k === "google") return "Google";
   return code;
 }
+
+const ROLE_LABELS: Record<string, string> = {
+  ADMIN: "Admin",
+  PROMPT_CREATOR: "Prompt Creator",
+  PROMPT_WRITER: "Prompt Writer",
+  CONSUMER: "Consumer",
+  ANALYST: "Analyst",
+};
+
+export function roleLabel(role: string): string {
+  return ROLE_LABELS[role] ?? role.replace(/_/g, " ");
+}
+
+export function formatRoleList(roles: string[]): string {
+  const labels = roles.map(roleLabel);
+  if (labels.length === 0) return "none";
+  if (labels.length === 1) return labels[0];
+  if (labels.length === 2) return `${labels[0]} or ${labels[1]}`;
+  return `${labels.slice(0, -1).join(", ")}, or ${labels[labels.length - 1]}`;
+}

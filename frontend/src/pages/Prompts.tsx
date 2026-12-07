@@ -225,9 +225,9 @@ function PromptDetail({ id, onChanged }: { id: number; onChanged: () => void }) 
           <CardContent className="space-y-3">
             <VersionView v={prompt.currentVersion!} />
             {!prompt.canEdit && (
-              <div className="text-[12px] text-[var(--text-muted)]">
-                You can view this prompt, but your role is not authorized to edit it.
-              </div>
+              <Alert tone="warn">
+                You don&apos;t have Prompt Writer or owning Prompt Creator access to edit this prompt. Ask an admin to grant permission in Team &amp; Roles.
+              </Alert>
             )}
           </CardContent>
         </Card>

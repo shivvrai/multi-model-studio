@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from "react";
-import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import {
   Activity,
   BarChart3,
@@ -17,14 +17,16 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Settings as SettingsIcon,
+  ShieldAlert,
   Sun,
   Users,
 } from "lucide-react";
 import { useAuth } from "./auth";
 import { useTheme } from "./lib/theme";
-import { cn } from "./lib/utils";
+import { cn, formatRoleList, roleLabel } from "./lib/utils";
 import { Badge } from "./components/ui/badge";
-import { Button } from "./components/ui/button";
+import { Button, buttonVariants } from "./components/ui/button";
+import { Card, CardContent } from "./components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./components/ui/dialog";
 import {
   DropdownMenu,
@@ -54,12 +56,41 @@ const CompareChat = lazy(() => import("./pages/CompareChat"));
 
 /** UI convenience only: the backend enforces the same roles and returns 403 regardless. */
 function Guard({ roles, children }: { roles: Role[]; children: ReactNode }) {
-  const { has } = useAuth();
+  const { me, has } = useAuth();
   if (has(...roles)) return <>{children}</>;
   return (
-    <div className="rounded-[8px] border border-[var(--warning-border)] bg-[var(--warning-soft)] px-4 py-3 text-[13px] text-[var(--warning)]">
-      This page needs one of these roles: {roles.join(", ")}.
-    </div>
+    <Card className="mx-auto my-8 max-w-lg">
+      <CardContent className="space-y-4 pt-6">
+        <div className="flex items-start gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border border-[var(--warning-border)] bg-[var(--warning-soft)] text-[var(--warning)]">
+            <ShieldAlert className="h-4 w-4" />
+          </div>
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone="warning">Access restricted</Badge>
+              {me && me.roles.length > 0 && (
+                <span className="text-[11.5px] text-[var(--text-muted)]">
+                  Your role{me.roles.length === 1 ? "" : "s"}:{" "}
+                  <span className="font-medium text-[var(--text)]">{me.roles.map(roleLabel).join(", ")}</span>
+                </span>
+              )}
+            </div>
+            <h3 className="font-serif text-[18px] font-semibold tracking-tight text-[var(--text)]">
+              You don&apos;t have {formatRoleList(roles)} access
+            </h3>
+            <p className="text-[13px] leading-relaxed text-[var(--text-muted)]">
+              This page requires <span className="font-medium text-[var(--text)]">{formatRoleList(roles)}</span>{" "}
+              permission. Ask a workspace admin to grant it in <span className="font-medium text-[var(--text)]">Team &amp; Roles</span>, then refresh this page.
+            </p>
+          </div>
+        </div>
+        <div className="flex justify-end border-t border-[var(--border)] pt-3">
+          <Link to="/" className={buttonVariants({ variant: "outline", size: "sm" })}>
+            Back to Dashboard
+          </Link>
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 

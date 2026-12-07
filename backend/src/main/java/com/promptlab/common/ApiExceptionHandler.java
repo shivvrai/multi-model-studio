@@ -56,7 +56,11 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(AccessDeniedException.class)
     ResponseEntity<ApiError> denied(AccessDeniedException e, HttpServletRequest req) {
-        return body(HttpStatus.FORBIDDEN, "FORBIDDEN", "You do not have permission to perform this action", List.of(), req);
+        String uri = req.getRequestURI() == null ? "" : req.getRequestURI();
+        String msg = uri.startsWith("/api/analytics")
+                ? "You don't have Admin or Analyst access. Ask an admin to grant permission in Team & Roles."
+                : "You don't have Admin access. Ask an admin to grant permission in Team & Roles.";
+        return body(HttpStatus.FORBIDDEN, "FORBIDDEN", msg, List.of(), req);
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)

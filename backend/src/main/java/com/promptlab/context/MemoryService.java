@@ -151,7 +151,7 @@ public class MemoryService {
             }
             case WORKSPACE -> {
                 if (!u.isAdmin())
-                    throw ApiException.forbidden("Only admins can save WORKSPACE memories");
+                    throw ApiException.forbidden("You don't have Admin access to save WORKSPACE memories. Ask an admin to grant Admin access in Team & Roles.");
             }
             default -> { }
         }
@@ -189,8 +189,8 @@ public class MemoryService {
         Memory m = get(u, id);
         if (!m.canEdit()) {
             throw ApiException.forbidden(m.scope() == Scope.WORKSPACE
-                    ? "Only admins can edit or delete WORKSPACE memories"
-                    : "Only the memory's owner (or an admin, for project memories) can change it");
+                    ? "You don't have Admin access to edit or delete WORKSPACE memories. Ask an admin to grant Admin access in Team & Roles."
+                    : "Only the memory's owner (or an Admin, for project memories) can change it");
         }
         return m;
     }

@@ -102,14 +102,14 @@ public class ExperimentService {
             if (!p.canExecute()) {
                 throw ApiException.forbidden(switch (p.status()) {
                     case ARCHIVED -> "Archived prompts cannot be executed";
-                    case APPROVED -> "Your role cannot execute prompts";
-                    default -> "You may only execute APPROVED prompts";
+                    case APPROVED -> "You don't have permission to run prompts (requires Admin, Prompt Creator, Prompt Writer, or Consumer). Ask an admin to grant permission in Team & Roles.";
+                    default -> "You don't have permission to run this draft prompt (requires Admin, Prompt Writer, or owning Prompt Creator). Ask an admin to grant permission in Team & Roles.";
                 });
             }
             // approval covers the current version only: users who cannot edit the prompt (consumers) may not run older versions
             if (r.versionNumber() != null && !p.canEdit() && p.currentVersion() != null
                     && r.versionNumber() != p.currentVersion().versionNumber())
-                throw ApiException.forbidden("Only the current approved version of this prompt can be executed");
+                throw ApiException.forbidden("You don't have permission to run older prompt versions (requires Admin, Prompt Writer, or owning Prompt Creator). Ask an admin to grant permission in Team & Roles.");
             PromptService.Version v = r.versionNumber() == null ? p.currentVersion() : prompts.versionOf(u, p.id(), r.versionNumber());
             promptId = p.id();
             versionId = v.id();
@@ -124,7 +124,7 @@ public class ExperimentService {
                 boolean schemaChanged = (reqSchema != null && !Objects.equals(reqSchema, v.outputSchema()))
                         || (reqFmt != null && v.outputSchema() != null && reqSchema == null);
                 if (fmtChanged || schemaChanged) {
-                    throw ApiException.forbidden("Only admins, prompt creators and prompt writers can override a prompt's output format or schema");
+                    throw ApiException.forbidden("You don't have permission to override a prompt's output format or schema (requires Admin, Prompt Creator, or Prompt Writer). Ask an admin to grant permission in Team & Roles.");
                 }
                 format = v.outputFormat();
                 schema = v.outputSchema();
@@ -139,7 +139,7 @@ public class ExperimentService {
             title = r.title() != null && !r.title().isBlank() ? r.title() : p.name() + " v" + v.versionNumber();
         } else {
             if (!u.hasAny(Role.ADMIN, Role.PROMPT_CREATOR, Role.PROMPT_WRITER))
-                throw ApiException.forbidden("Consumers can only execute saved, approved prompts");
+                throw ApiException.forbidden("You don't have permission to run ad-hoc prompts (requires Admin, Prompt Creator, or Prompt Writer). Ask an admin to grant permission in Team & Roles.");
             if (r.userTemplate() == null || r.userTemplate().isBlank()) throw ApiException.badRequest("userTemplate is required");
             system = r.systemInstructions() == null ? "" : r.systemInstructions();
             template = r.userTemplate();

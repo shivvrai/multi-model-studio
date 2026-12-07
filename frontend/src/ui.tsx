@@ -2,9 +2,11 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Check, ChevronLeft, ChevronRight, Copy, Loader2, X } from "lucide-react";
 import { ApiError } from "./api";
+import { useAuth } from "./auth";
 import { Alert } from "./components/ui/alert";
 import { Badge as UiBadge, type BadgeTone } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
+import { roleLabel } from "./lib/utils";
 
 export function fmtNum(n: number | null | undefined) {
   return n === null || n === undefined ? "–" : Number(n).toLocaleString();
@@ -29,13 +31,33 @@ export function errorText(e: unknown): { message: string; details: string[] } {
 }
 
 export function ErrorBox({ error, onClose }: { error: unknown; onClose?: () => void }) {
+  const { me } = useAuth();
   if (!error) return null;
   const { message, details } = errorText(error);
+  const isForbidden = error instanceof ApiError && (error.status === 403 || error.code === "FORBIDDEN");
+  const hasAdminHint = /admin|team\s*&\s*roles/i.test(message);
   return (
-    <Alert tone="error" role="alert" className="my-2">
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <div className="font-medium">{message}</div>
+    <Alert tone={isForbidden ? "warn" : "error"} role="alert" className="my-2">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          {isForbidden ? (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-[var(--text)]">Permission required</span>
+                {me && me.roles.length > 0 && (
+                  <UiBadge tone="warning">
+                    Your role{me.roles.length === 1 ? "" : "s"}: {me.roles.map(roleLabel).join(", ")}
+                  </UiBadge>
+                )}
+              </div>
+              <div className="text-[12.5px] leading-relaxed text-[var(--text)]">
+                {message}
+                {!hasAdminHint && " Ask an admin to grant permission in Team & Roles."}
+              </div>
+            </>
+          ) : (
+            <div className="font-medium">{message}</div>
+          )}
           {details.length > 0 && (
             <ul className="mt-1.5 list-disc pl-4 text-[12px] space-y-0.5">
               {details.map((d, i) => <li key={i}>{d}</li>)}
@@ -47,7 +69,7 @@ export function ErrorBox({ error, onClose }: { error: unknown; onClose?: () => v
             type="button"
             onClick={onClose}
             aria-label="Dismiss error"
-            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--error)] hover:opacity-75 cursor-pointer bg-transparent border-0 p-0"
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-current hover:opacity-75 cursor-pointer bg-transparent border-0 p-0"
           >
             <X className="h-3.5 w-3.5" />
           </button>

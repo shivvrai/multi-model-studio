@@ -140,7 +140,9 @@ public class PromptService {
 
     @Transactional
     public Prompt create(AuthUser u, String name, String description, Content content, String changeNote) {
-        if (!canCreate(u)) throw ApiException.forbidden("Only ADMIN or PROMPT_CREATOR users can create prompts");
+        if (!canCreate(u)) {
+            throw ApiException.forbidden("You don't have Prompt Creator access (requires Admin or Prompt Creator). Ask an admin to grant permission in Team & Roles.");
+        }
         Content c = normalize(content);
         boolean dup = jdbc.sql("SELECT count(*) FROM prompts WHERE workspace_id = ? AND lower(name) = lower(?)")
                 .param(u.workspaceId()).param(name.trim()).query(Long.class).single() > 0;
@@ -158,11 +160,15 @@ public class PromptService {
     @Transactional
     public Prompt update(AuthUser u, long id, String name, String description, Content content, String changeNote) {
         Prompt p = get(u, id);
-        if (!p.canEdit()) throw ApiException.forbidden("You are not authorized to edit this prompt");
+        if (!p.canEdit()) {
+            throw ApiException.forbidden("You don't have permission to edit this prompt (requires Admin, Prompt Writer, or owning Prompt Creator). Ask an admin to grant permission in Team & Roles.");
+        }
         if (p.status() == Status.ARCHIVED) throw ApiException.conflict("Archived prompts cannot be edited; restore to DRAFT first");
         jdbc.sql("SELECT id FROM prompts WHERE id = ? FOR UPDATE").param(id).query(Long.class).single();
         p = get(u, id);
-        if (!p.canEdit()) throw ApiException.forbidden("You are not authorized to edit this prompt");
+        if (!p.canEdit()) {
+            throw ApiException.forbidden("You don't have permission to edit this prompt (requires Admin, Prompt Writer, or owning Prompt Creator). Ask an admin to grant permission in Team & Roles.");
+        }
         if (p.status() == Status.ARCHIVED) throw ApiException.conflict("Archived prompts cannot be edited; restore to DRAFT first");
         if (name != null && !name.isBlank() && !name.trim().equals(p.name())) {
             boolean dup = jdbc.sql("SELECT count(*) FROM prompts WHERE workspace_id = ? AND lower(name) = lower(?) AND id <> ?")
@@ -193,7 +199,9 @@ public class PromptService {
     public Prompt setStatus(AuthUser u, long id, Status status) {
         Prompt p = get(u, id);
         boolean allowed = canChangeStatus(u, p.ownerId());
-        if (!allowed) throw ApiException.forbidden("Only an ADMIN or the prompt's creator can change its status");
+        if (!allowed) {
+            throw ApiException.forbidden("You don't have permission to approve or archive this prompt (requires Admin or owning Prompt Creator). Ask an admin to grant permission in Team & Roles.");
+        }
         jdbc.sql("UPDATE prompts SET status = ?, updated_at = now() WHERE id = ?").param(status.name()).param(id).update();
         return get(u, id);
     }

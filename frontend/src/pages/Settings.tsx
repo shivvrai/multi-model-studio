@@ -211,9 +211,9 @@ export default function Settings() {
                   </div>
                 </>
               ) : (
-                <p className="text-[12.5px] text-[var(--text-muted)]">
-                  Internal workspace limits and chat system instructions are visible to administrators only.
-                </p>
+                <Alert tone="warn">
+                  You don&apos;t have Admin access to view or edit internal workspace limits and chat system instructions. Ask an admin to grant permission in Team &amp; Roles.
+                </Alert>
               )}
             </CardContent>
           </Card>

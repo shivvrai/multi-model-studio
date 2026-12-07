@@ -116,7 +116,7 @@ public class CompareChatService {
     public static boolean canUse(AuthUser u) { return u.hasAny(Role.ADMIN, Role.PROMPT_CREATOR, Role.PROMPT_WRITER); }
 
     private static void requireUse(AuthUser u) {
-        if (!canUse(u)) throw ApiException.forbidden("Compare chat needs the ADMIN, PROMPT_CREATOR or PROMPT_WRITER role");
+        if (!canUse(u)) throw ApiException.forbidden("You don't have Compare Chat access (requires Admin, Prompt Creator, or Prompt Writer). Ask an admin to grant permission in Team & Roles.");
     }
 
     // ------------------------------------------------------------------ row mapping
@@ -883,8 +883,8 @@ public class CompareChatService {
                 .param(u.workspaceId()).param(GOLDEN_PROMPT_NAME).query(Long.class).optional();
         if (existing.isPresent()) return existing.get();
         if (!prompts.canCreate(u))
-            throw ApiException.forbidden("The prompt \"" + GOLDEN_PROMPT_NAME + "\" does not exist yet and only ADMIN or PROMPT_CREATOR "
-                    + "users can create it. Ask one of them to export a golden set once.");
+            throw ApiException.forbidden("You don't have Prompt Creator access to create \"" + GOLDEN_PROMPT_NAME
+                    + "\" (requires Admin or Prompt Creator). Ask an admin to grant permission in Team & Roles, or ask an admin/Prompt Creator to export once.");
         return prompts.create(u, GOLDEN_PROMPT_NAME, "Holds golden-set eval suites exported from Compare chat. The question variable "
                         + "carries the user's question (with earlier questions for context).",
                 new PromptService.Content("", "{{question}}", List.of(new PromptVariable("question", "The user's question", true, null)),

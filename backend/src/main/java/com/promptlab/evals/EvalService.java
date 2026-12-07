@@ -141,11 +141,11 @@ public class EvalService {
     public static boolean canView(AuthUser u) { return canManage(u) || u.has(Role.ANALYST); }
 
     private static void requireView(AuthUser u) {
-        if (!canView(u)) throw ApiException.forbidden("Evals are available to admins, prompt creators, prompt writers and analysts");
+        if (!canView(u)) throw ApiException.forbidden("You don't have LLM Evals access (requires Admin, Prompt Creator, Prompt Writer, or Analyst). Ask an admin to grant permission in Team & Roles.");
     }
 
     private static void requireManage(AuthUser u) {
-        if (!canManage(u)) throw ApiException.forbidden("Only admins, prompt creators and prompt writers can change or run evals");
+        if (!canManage(u)) throw ApiException.forbidden("You don't have permission to edit or run evals (requires Admin, Prompt Creator, or Prompt Writer). Ask an admin to grant permission in Team & Roles.");
     }
 
     // ------------------------------------------------------------------ suites
@@ -198,7 +198,7 @@ public class EvalService {
         PromptService.Prompt p = prompts.get(u, r.promptId());
         if (!p.canExecute()) {
             throw ApiException.forbidden(p.status() == PromptService.Status.ARCHIVED ? "Archived prompts cannot get new eval suites"
-                    : "You may only create eval suites on prompts you can execute (drafts need edit rights)");
+                    : "You don't have permission to create eval suites for this draft prompt (requires Admin, Prompt Writer, or owning Prompt Creator). Ask an admin to grant permission in Team & Roles.");
         }
         String name = requireName(r.name(), "Suite name");
         List<CaseRequest> initial = r.cases() == null ? List.of() : r.cases();
@@ -236,7 +236,7 @@ public class EvalService {
     public void deleteSuite(AuthUser u, long id) {
         requireManage(u);
         Suite s = suite(u, id);
-        if (!u.isAdmin() && s.createdBy() != u.id()) throw ApiException.forbidden("Only the suite's creator or an admin can delete it");
+        if (!u.isAdmin() && s.createdBy() != u.id()) throw ApiException.forbidden("Only this suite's creator or an Admin can delete it. Ask an admin for help if it needs to be removed.");
         jdbc.sql("UPDATE eval_suites SET archived = TRUE, updated_at = now() WHERE id = ?").param(id).update();
     }
 
@@ -366,7 +366,7 @@ public class EvalService {
         PromptService.Prompt p = prompts.get(u, s.promptId());
         if (!p.canExecute()) {
             throw ApiException.forbidden(p.status() == PromptService.Status.ARCHIVED ? "Archived prompts cannot be evaluated"
-                    : "You may only run evals on prompts you can execute (drafts need edit rights)");
+                    : "You don't have permission to run evals on this draft prompt (requires Admin, Prompt Writer, or owning Prompt Creator). Ask an admin to grant permission in Team & Roles.");
         }
         PromptService.Version v = p.currentVersion();
         List<TestCase> cs = cases(suiteId);

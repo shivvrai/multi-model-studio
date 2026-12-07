@@ -75,12 +75,16 @@ class RoleAuthorizationIT extends TestSupport {
     void analyticsAndAdminEndpoints() throws Exception {
         doGet("analyst", "/api/analytics/usage", 200);
         doGet("admin", "/api/analytics/usage", 200);
-        for (String u : List.of("consumer", "creator", "writer")) doGet(u, "/api/analytics/usage", 403);
+        for (String u : List.of("consumer", "creator", "writer")) {
+            JsonNode err = doGet(u, "/api/analytics/usage", 403);
+            assertThat(err.path("message").asText()).contains("Analyst").contains("Ask an admin");
+        }
 
-        doGet("analyst", "/api/users", 403);
+        assertThat(doGet("analyst", "/api/users", 403).path("message").asText()).contains("Admin").contains("Ask an admin");
         doPost("creator", "/api/users", Map.of("username", "tmpx", "displayName", "x", "password", "longenough", "roles", List.of("ADMIN")), 403);
         doPost("admin", "/api/models", Map.of("providerCode", "openai", "modelIdentifier", "gpt-5-nano-2"), 201);
-        doPost("creator", "/api/models", Map.of("providerCode", "openai", "modelIdentifier", "gpt-x"), 403);
+        assertThat(doPost("creator", "/api/models", Map.of("providerCode", "openai", "modelIdentifier", "gpt-x"), 403)
+                .path("message").asText()).contains("Admin").contains("Ask an admin");
         doPost("analyst", "/api/models/" + modelId("gpt-6-luna") + "/pricing", Map.of("inputPricePerMtok", 1, "outputPricePerMtok", 1), 403);
         doPatch("consumer", "/api/providers/openai", Map.of("enabled", false), 403);
     }
@@ -140,5 +144,39 @@ class RoleAuthorizationIT extends TestSupport {
         doPost("creator", "/api/experiments", Map.of("userTemplate", "Hello", "modelIds", List.of(luna),
                 "outputFormat", "TEXT", "outputSchema", schema), 400);
         doPost("creator", "/api/experiments", Map.of("userTemplate", "Hello", "modelIds", Arrays.asList((Long) null)), 400);
+    }
+
+    @Test
+    void multiRoleUnionGrantsCombinedPermissionsWithoutContradictions() throws Exception {
+        long luna = modelId("gpt-6-luna");
+        long claude = modelId("claude-haiku-5-5");
+
+        // Create a dedicated user starting with PROMPT_WRITER only
+        long uid = doPost("admin", "/api/users", Map.of("username", "tmpmulti", "displayName", "Multi Role",
+                "password", PW, "roles", List.of("PROMPT_WRITER")), 201).path("id").asLong();
+
+        // PROMPT_WRITER alone cannot create prompts, read analytics, use admin endpoints, or approve prompts
+        assertThat(doPost("tmpmulti", "/api/prompts", Map.of("name", "Blocked Create", "userTemplate", "hi"), 403)
+                .path("message").asText()).contains("Prompt Creator").contains("Ask an admin");
+        doGet("tmpmulti", "/api/analytics/usage", 403);
+        doGet("tmpmulti", "/api/users", 403);
+
+        // Grant PROMPT_CREATOR in addition to PROMPT_WRITER: can still edit existing prompts AND now create/approve own prompts
+        doPut("admin", "/api/users/" + uid + "/roles", List.of("PROMPT_WRITER", "PROMPT_CREATOR"), 200);
+        long ownPromptId = doPost("tmpmulti", "/api/prompts",
+                Map.of("name", "Writer Created", "userTemplate", "Hello {{name}}"), 201).path("id").asLong();
+        doPut("tmpmulti", "/api/prompts/" + ownPromptId + "/status", Map.of("status", "APPROVED"), 200);
+        doGet("tmpmulti", "/api/analytics/usage", 403); // still not ANALYST
+
+        // Also grant ANALYST: keeps creator/writer rights AND gains analytics + all-user history
+        doPut("admin", "/api/users/" + uid + "/roles", List.of("PROMPT_WRITER", "PROMPT_CREATOR", "ANALYST"), 200);
+        doGet("tmpmulti", "/api/analytics/usage", 200);
+        doPost("tmpmulti", "/api/compare-chats", Map.of("title", "Multi Compare", "modelIds", List.of(luna, claude)), 201);
+        doGet("tmpmulti", "/api/users", 403); // still not ADMIN
+
+        // Also grant ADMIN: keeps all previous rights AND gains user/model/settings admin access
+        doPut("admin", "/api/users/" + uid + "/roles", List.of("PROMPT_WRITER", "PROMPT_CREATOR", "ANALYST", "ADMIN"), 200);
+        doGet("tmpmulti", "/api/users", 200);
+        doPut("tmpmulti", "/api/settings", Map.of("execution.timeout_seconds", "90"), 200);
     }
 }
