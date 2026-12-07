@@ -25,7 +25,7 @@ The role table used is the one in README.md §2 ("Username | Role | Can do"), wh
 | E2 | Model-wise and prompt-wise spend | Met | `byModel`, `byPrompt` in the same response |
 | F1 | Execution history persisted, filterable, paged | Met | `GET /api/experiments` (`ExperimentService.history`) |
 | F2 | Reopen a past experiment for comparison | Met | `/history/:id` renders `ExperimentResults` from `GET /api/experiments/{id}` |
-| G1 | RBAC enforced in the backend | Partial → see P2 | `@PreAuthorize` + service checks; matrix in §2. Approval is not tied to a version (P2) |
+| G1 | RBAC enforced in the backend | Met (was Partial, P2 fixed in 2e3164f) | `@PreAuthorize` + service checks; matrix in §2. Approval is not tied to a version (P2) |
 | D-1 | Runs locally with documented setup | Met | README §1–§2, Docker Compose, Maven wrapper |
 | D-2 | Sample prompts and JSON schemas | Met | `backend/src/main/resources/samples/prompts/01..04*.json` |
 | D-3 | OpenAPI docs | Met | `/v3/api-docs` (60 paths), Swagger UI `/swagger-ui.html` |
@@ -40,16 +40,30 @@ The role table used is the one in README.md §2 ("Username | Role | Can do"), wh
 | See drafts | ✓ | ✓ | ✓ | ✗ (404 on draft, list shows APPROVED only) ✓ | ✓ (read) |
 | Edit existing prompt | ✓ | own only ✓ | any non-archived ✓ | ✗ 403 ✓ | ✗ 403 ✓ |
 | Approve / change status | ✓ | own only ✓ | ✗ 403 ✓ | ✗ 403 ✓ | ✗ 403 ✓ |
-| Run APPROVED prompt | ✓ | ✓ | ✓ | ✓ | ✗ 403 ✓ (message wrong, P3) |
+| Run APPROVED prompt | ✓ | ✓ | ✓ | ✓ | ✗ 403 ✓ (message fixed, P3, 79bd696) |
 | Run draft prompt | ✓ | own ✓ | ✓ | ✗ 404 ✓ | ✗ ✓ |
 | Run ad-hoc prompt | ✓ | ✓ | ✓ | ✗ 403 ✓ | ✗ 403 ✓ |
-| Consumer runs only reviewed content | — | — | — | **✗ runs a writer's unapproved edit (P2)** | — |
+| Consumer runs only reviewed content | — | — | — | ✓ after fix: a writer's edit sends the prompt to DRAFT (P2, 2e3164f) | — |
 | History | all | own | own | own (404 on others) | all |
 | Usage & Spend | ✓ 200 | ✗ 403 ✓ | ✗ 403 ✓ | ✗ 403 ✓ | ✓ 200 |
 | Users / settings / pricing writes | ✓ | ✗ 403 ✓ | ✗ 403 ✓ | ✗ 403 ✓ | ✗ 403 ✓ |
-| Playground nav shown | ✓ | ✓ | ✓ | ✓ | shown but nothing runnable (P4) |
+| Playground nav shown | ✓ | ✓ | ✓ | ✓ | hidden after fix (P4, 19f20fb) |
 
 ## 3. Problems
+
+| # | Severity | Status |
+|---|---|---|
+| P1 | Medium | Fixed in 76a1c98 (`ExperimentRunnerRobustnessTest`) |
+| P2 | Medium | Fixed in 2e3164f (`RoleAuthorizationIT.promptPermissions`; README role table updated) |
+| P3 | Low | Fixed in 79bd696 |
+| P4 | Low | Fixed in 19f20fb |
+| P5 | Low | Not fixed: unlikely failure path; listed for follow-up |
+| P6 | Low | Not fixed: bounded by the 6-model cap, indexed lookups |
+| P7 | Low | Not fixed: UX polish, no data impact |
+| P8 | Low | Not fixed: needs an `approved_version_id` column and migration; P2 already blocks the common path |
+| P9 | Low | Not fixed: demo spend is labelled and split out in the response |
+
+Verification after fixes: `./mvnw test` 95 tests, 0 failures, 0 errors (BUILD SUCCESS); `npm run build` succeeded.
 
 Severity: Critical / High / Medium / Low. "Out of scope" = beyond the brief, kept as known limitation (README §7).
 
