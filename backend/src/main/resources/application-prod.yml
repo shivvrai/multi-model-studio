@@ -1,0 +1,12 @@
+spring:
+  datasource:
+    password: ${PROMPTLAB_DB_PASSWORD}
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+promptlab:
+  seed-demo-users: false
