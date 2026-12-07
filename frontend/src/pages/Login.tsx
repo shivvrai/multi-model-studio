@@ -82,10 +82,14 @@ export default function Login() {
             </Button>
 
             <div className="rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)] p-3 text-[12px] leading-relaxed text-[var(--text-muted)]">
-              <strong className="font-medium text-[var(--text)]">Local demo authentication</strong> (HTTP Basic). Seeded
-              users: <code>admin</code>, <code>creator</code>, <code>writer</code>, <code>consumer</code>,{" "}
-              <code>analyst</code>. Default password is <code>demo1234</code> unless{" "}
-              <code>PROMPTLAB_DEMO_PASSWORD</code> was changed.
+              <div className="font-medium text-[var(--text)]">Demo mode credentials</div>
+              <div className="mt-1">
+                Roles: <code>admin</code>, <code>creator</code>, <code>writer</code>, <code>consumer</code>,{" "}
+                <code>analyst</code>
+              </div>
+              <div className="mt-0.5">
+                Password for all demo roles: <code>demo1234</code>
+              </div>
             </div>
           </form>
         </CardContent>
