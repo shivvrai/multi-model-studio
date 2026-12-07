@@ -26,6 +26,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.*;
@@ -49,6 +50,7 @@ public class EvalService {
     static final int CASE_CONCURRENCY = 3;
     private static final int MAX_SECTION_CHARS = 12_000;
     private static final int OUTPUT_CHARS_IN_RESULTS = 4_000;
+    private static final SecureRandom BOUNDARY_RNG = new SecureRandom();
 
     static final String JUDGE_SYSTEM = """
             You are a strict, fair evaluator. You grade one answer that an AI model gave to a task, against the grading
@@ -502,12 +504,7 @@ public class EvalService {
     /** One LLM-as-judge call. Its tokens and cost are recorded against the eval run. */
     EvalGrader.JudgeVerdict callJudge(AuthUser u, long runId, ModelInfo judge, boolean demo, String task, String reference,
                                       String output, String criteria) {
-        String userMsg = "Grade the MODEL ANSWER against the CRITERIA.\n\n"
-                + "<task_given_to_the_model>\n" + truncate(task == null ? "" : task, MAX_SECTION_CHARS) + "\n</task_given_to_the_model>\n\n"
-                + "<reference_answer>\n" + truncate(reference == null || reference.isBlank() ? "(none given)" : reference, MAX_SECTION_CHARS)
-                + "\n</reference_answer>\n\n"
-                + "<model_answer>\n" + truncate(output == null ? "" : output, MAX_SECTION_CHARS) + "\n</model_answer>\n\n"
-                + "<criteria>\n" + truncate(criteria, 2_000) + "\n</criteria>";
+        String userMsg = judgeUserMessage(task, reference, output, criteria);
         int timeoutSec = settings.getInt(u.workspaceId(), "execution.timeout_seconds", 60);
         ProviderRequest req = new ProviderRequest(judge.providerCode(), judge.modelIdentifier(), JUDGE_SYSTEM,
                 List.of(ChatMessage.user(userMsg)), "JSON", JUDGE_SCHEMA, Math.min(judge.maxOutputTokens(), 2000),
@@ -520,6 +517,30 @@ public class EvalService {
         int score = Math.max(1, Math.min(5, v.parsed().path("score").asInt()));
         String reason = demo ? "Simulated judge score (DEMO mode: no model was called)." : v.parsed().path("reason").asText("");
         return new EvalGrader.JudgeVerdict(score, truncate(reason, 1_000));
+    }
+
+    static String judgeUserMessage(String task, String reference, String output, String criteria) {
+        byte[] bytes = new byte[6];
+        BOUNDARY_RNG.nextBytes(bytes);
+        String b = HexFormat.of().formatHex(bytes);
+        return "Grade the MODEL ANSWER against the CRITERIA. Every untrusted section uses random boundary suffix _" + b + ".\n\n"
+                + "<task_given_to_the_model_" + b + ">\n"
+                + escapeUntrusted(truncate(task == null ? "" : task, MAX_SECTION_CHARS), b)
+                + "\n</task_given_to_the_model_" + b + ">\n\n"
+                + "<reference_answer_" + b + ">\n"
+                + escapeUntrusted(truncate(reference == null || reference.isBlank() ? "(none given)" : reference, MAX_SECTION_CHARS), b)
+                + "\n</reference_answer_" + b + ">\n\n"
+                + "<model_answer_" + b + ">\n"
+                + escapeUntrusted(truncate(output == null ? "" : output, MAX_SECTION_CHARS), b)
+                + "\n</model_answer_" + b + ">\n\n"
+                + "<criteria_" + b + ">\n"
+                + escapeUntrusted(truncate(criteria == null ? "" : criteria, 2_000), b)
+                + "\n</criteria_" + b + ">";
+    }
+
+    private static String escapeUntrusted(String s, String boundary) {
+        if (s == null) return "";
+        return s.replace(boundary, "[boundary]").replaceAll("<\\s*/", "&lt;/");
     }
 
     private void insertResult(long runId, long caseId, long modelId, Long executionRunId, EvalGrader.Grade g) {
