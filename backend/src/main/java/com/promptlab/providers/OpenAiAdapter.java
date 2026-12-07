@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.promptlab.common.Jsons;
 import com.promptlab.config.AppProperties;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -13,6 +14,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,8 +28,25 @@ import java.util.Map;
 public class OpenAiAdapter implements ModelAdapter {
     private final AppProperties props;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    private final int maxRetries;
+    private final long baseDelayMs;
+    private final long maxRetryAfterMs;
+    private final ProviderRetries.Sleeper sleeper;
 
-    public OpenAiAdapter(AppProperties props) { this.props = props; }
+    @Autowired
+    public OpenAiAdapter(AppProperties props) {
+        this(props, ProviderRetries.DEFAULT_MAX_RETRIES, ProviderRetries.DEFAULT_BASE_DELAY_MS,
+                ProviderRetries.DEFAULT_MAX_RETRY_AFTER_MS, Thread::sleep);
+    }
+
+    OpenAiAdapter(AppProperties props, int maxRetries, long baseDelayMs, long maxRetryAfterMs,
+                  ProviderRetries.Sleeper sleeper) {
+        this.props = props;
+        this.maxRetries = maxRetries;
+        this.baseDelayMs = baseDelayMs;
+        this.maxRetryAfterMs = maxRetryAfterMs;
+        this.sleeper = sleeper;
+    }
 
     @Override public String providerCode() { return "openai"; }
 
@@ -44,16 +63,24 @@ public class OpenAiAdapter implements ModelAdapter {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(Jsons.write(body)))
                 .build();
-        HttpResponse<String> res;
-        try {
-            res = http.send(req, HttpResponse.BodyHandlers.ofString());
-        } catch (HttpTimeoutException e) {
-            throw new ProviderException(ProviderException.Type.TIMEOUT, "OpenAI request timed out", null, e);
-        } catch (IOException e) {
-            throw new ProviderException(ProviderException.Type.NETWORK, "Could not reach OpenAI: " + e.getMessage(), null, e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new ProviderException(ProviderException.Type.TIMEOUT, "OpenAI call was cancelled", null, e);
+        HttpResponse<String> res = null;
+        for (int attempt = 0; attempt <= maxRetries; attempt++) {
+            try {
+                res = http.send(req, HttpResponse.BodyHandlers.ofString());
+            } catch (HttpTimeoutException e) {
+                throw new ProviderException(ProviderException.Type.TIMEOUT, "OpenAI request timed out", null, e);
+            } catch (IOException e) {
+                throw new ProviderException(ProviderException.Type.NETWORK, "Could not reach OpenAI: " + e.getMessage(), null, e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new ProviderException(ProviderException.Type.TIMEOUT, "OpenAI call was cancelled", null, e);
+            }
+            if (attempt < maxRetries && ProviderRetries.isRetryableStatus(res.statusCode())) {
+                String retryAfter = res.headers().firstValue("retry-after").orElse(null);
+                ProviderRetries.pause("OpenAI", attempt, retryAfter, baseDelayMs, maxRetryAfterMs, Clock.systemUTC(), sleeper);
+                continue;
+            }
+            break;
         }
         return parse(r, res.statusCode(), res.body(), structuredMode(r));
     }
