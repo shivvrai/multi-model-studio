@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.promptlab.common.Jsons;
 
+import java.security.SecureRandom;
 import java.util.*;
 
 /**
@@ -19,6 +20,9 @@ import java.util.*;
  */
 public final class CompareJudge {
     private CompareJudge() {}
+
+    private static final SecureRandom BOUNDARY_RNG = new SecureRandom();
+    public static final String JUDGE_PROMPT_VERSION = "compare-judge-v2";
 
     /** Each answer is sent to the judge as input tokens; ~1,000 tokens per answer is enough to judge it. */
     static final int MAX_ANSWER_CHARS = 4_000;
@@ -91,24 +95,38 @@ public final class CompareJudge {
     }
 
     static String userMessage(List<String> earlierQuestions, String question, List<Candidate> ordered) {
+        byte[] bytes = new byte[6];
+        BOUNDARY_RNG.nextBytes(bytes);
+        String b = HexFormat.of().formatHex(bytes);
         StringBuilder sb = new StringBuilder();
-        sb.append("Compare the answers below to the USER MESSAGE. Rate every answer, then pick the best label ")
+        sb.append("Compare the answers below to the USER MESSAGE. Every untrusted section uses random boundary suffix _")
+          .append(b)
+          .append(". Rate every answer, then pick the best label ")
           .append("(or \"none\" if every answer is poor). In \"summary\", say in one sentence what separated them.\n\n");
         if (!earlierQuestions.isEmpty()) {
-            sb.append("<earlier_user_messages_in_this_conversation>\n");
-            for (String q : earlierQuestions) sb.append("- ").append(truncate(q, 300)).append('\n');
-            sb.append("</earlier_user_messages_in_this_conversation>\n\n");
+            sb.append("<earlier_user_messages_").append(b).append(">\n");
+            for (String q : earlierQuestions) {
+                sb.append("- ").append(escapeUntrusted(truncate(q, 300), b)).append('\n');
+            }
+            sb.append("</earlier_user_messages_").append(b).append(">\n\n");
         }
-        sb.append("<user_message>\n").append(truncate(question, MAX_QUESTION_CHARS)).append("\n</user_message>\n\n");
+        sb.append("<user_message_").append(b).append(">\n")
+          .append(escapeUntrusted(truncate(question, MAX_QUESTION_CHARS), b))
+          .append("\n</user_message_").append(b).append(">\n\n");
         for (int i = 0; i < ordered.size(); i++) {
             String lb = label(i);
-            sb.append("<answer label=\"").append(lb).append("\">\n")
-              .append(truncate(ordered.get(i).text(), MAX_ANSWER_CHARS))
-              .append("\n</answer>\n\n");
+            sb.append("<answer_").append(b).append(" label=\"").append(lb).append("\">\n")
+              .append(escapeUntrusted(truncate(ordered.get(i).text(), MAX_ANSWER_CHARS), b))
+              .append("\n</answer_").append(b).append(">\n\n");
         }
         sb.append("Reply as JSON: {\"ratings\": [{\"label\": \"A\", \"score\": 1-5, \"reason\": \"...\"}, ...], ")
           .append("\"best\": \"<label or none>\", \"summary\": \"...\"}");
         return sb.toString();
+    }
+
+    private static String escapeUntrusted(String s, String boundary) {
+        if (s == null) return "";
+        return s.replace(boundary, "[boundary]").replaceAll("<\\s*/", "&lt;/");
     }
 
     /** Maps the judge's labelled reply back to candidates. Throws when the reply is not usable. */

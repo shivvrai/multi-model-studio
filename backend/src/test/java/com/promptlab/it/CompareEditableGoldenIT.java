@@ -2,6 +2,7 @@ package com.promptlab.it;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.promptlab.TestSupport;
+import com.promptlab.compare.CompareJudge;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -137,5 +138,62 @@ class CompareEditableGoldenIT extends TestSupport {
                 Map.of("providerCode", "openai", "modelIdentifier", "tmp-arena-custom"), 201).path("id").asLong();
         doPost("creator", "/api/compare-chats",
                 Map.of("title", "Custom model compare", "modelIds", List.of(m1, custom), "judgeModelId", custom), 201);
+    }
+
+    @Test
+    void adminViewingTeamCompareCannotExportOtherUsersSessionsToEvalSuite() throws Exception {
+        long m1 = modelId("gpt-6-luna");
+        long m2 = modelId("claude-haiku-5-5");
+
+        JsonNode creatorSession = doPost("creator", "/api/compare-chats",
+                Map.of("title", "Creator Private Session", "modelIds", List.of(m1, m2)), 201);
+        long csid = creatorSession.path("id").asLong();
+        doPost("creator", "/api/compare-chats/" + csid + "/golden/manual",
+                Map.of("question", "Confidential creator Q?", "referenceAnswer", "Creator reference"), 201);
+
+        // Admin can still view creator's session and golden set via allTeam
+        assertThat(doGet("admin", "/api/compare-chats?allTeam=true", 200)).hasSize(1);
+        assertThat(doGet("admin", "/api/compare-chats/golden?allTeam=true", 200)).hasSize(1);
+
+        // Exporting creator's session directly fails with 403
+        doPost("admin", "/api/compare-chats/golden/eval-suite",
+                Map.of("name", "Forbidden export", "sessionId", csid), 403);
+
+        // Admin also creates an own session + manual golden item, then exports with allTeam=true
+        JsonNode adminSession = doPost("admin", "/api/compare-chats",
+                Map.of("title", "Admin Own Session", "modelIds", List.of(m1, m2)), 201);
+        long asid = adminSession.path("id").asLong();
+        doPost("admin", "/api/compare-chats/" + asid + "/golden/manual",
+                Map.of("question", "Admin own Q?", "referenceAnswer", "Admin reference"), 201);
+
+        JsonNode exported = doPost("admin", "/api/compare-chats/golden/eval-suite",
+                Map.of("name", "Admin Scoped Export", "allTeam", true), 201);
+        assertThat(exported.path("cases")).hasSize(1);
+        assertThat(exported.path("cases").get(0).path("name").asText()).isEqualTo("Admin own Q?");
+    }
+
+    @Test
+    void selfJudgedComparisonAndScoreboardAreFlagged() throws Exception {
+        long m1 = modelId("gpt-6-luna");
+        long m2 = modelId("claude-haiku-5-5");
+
+        JsonNode session = doPost("creator", "/api/compare-chats",
+                Map.of("title", "Self judge check", "modelIds", List.of(m1, m2), "judgeModelId", m1), 201);
+        assertThat(session.path("selfJudged").asBoolean()).isTrue();
+        long sid = session.path("id").asLong();
+
+        long turnId = doPost("creator", "/api/compare-chats/" + sid + "/turns", Map.of("question", "2+2?"), 201)
+                .path("id").asLong();
+        doPost("creator", "/api/compare-chats/turns/" + turnId + "/answers/" + m1 + "?retry=false", null, 200);
+        doPost("creator", "/api/compare-chats/turns/" + turnId + "/answers/" + m2 + "?retry=false", null, 200);
+        JsonNode judged = doPost("creator", "/api/compare-chats/turns/" + turnId + "/judge", Map.of(), 200);
+        assertThat(judged.path("selfJudged").asBoolean()).isTrue();
+        assertThat(judged.path("judgePromptVersion").asText()).isEqualTo(CompareJudge.JUDGE_PROMPT_VERSION);
+
+        JsonNode stats = doGet("creator", "/api/compare-chats/stats?sessionId=" + sid, 200);
+        assertThat(stats.path("selfJudged").asBoolean()).isTrue();
+        for (JsonNode m : stats.path("models")) {
+            assertThat(m.path("selfJudged").asBoolean()).isEqualTo(m.path("modelId").asLong() == m1);
+        }
     }
 }

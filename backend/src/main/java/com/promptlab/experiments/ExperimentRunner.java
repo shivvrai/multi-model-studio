@@ -38,7 +38,24 @@ public class ExperimentRunner {
         this.settings = settings;
     }
 
+    /**
+     * Never throws and never leaves the run PENDING or RUNNING: anything unexpected (a database hiccup, a bad setting)
+     * ends the run as FAILED / INTERNAL_ERROR, so the experiment completes and the UI stops polling.
+     */
     public void execute(long runId, long workspaceId) {
+        try {
+            executeRun(runId, workspaceId);
+        } catch (RuntimeException e) {
+            log.error("Run {} failed before it could finish: {}", runId, e.toString());
+            try {
+                repo.markFailedIfUnfinished(runId, "INTERNAL_ERROR", "Unexpected error while executing the run");
+            } catch (RuntimeException again) {
+                log.error("Run {} could not be marked as failed: {}", runId, again.toString());
+            }
+        }
+    }
+
+    private void executeRun(long runId, long workspaceId) {
         ExperimentRepository.RunRow run = repo.run(runId).orElseThrow();
         ExperimentRepository.ExperimentRow exp = repo.find(run.experimentId()).orElseThrow();
         ModelInfo model;
@@ -61,7 +78,12 @@ public class ExperimentRunner {
         try {
             ProviderResult res = gateway.call(req, run.demo(), Duration.ofSeconds(timeoutSec));
             int latency = (int) ((System.nanoTime() - start) / 1_000_000);
-            usage.record(exp.userId(), run.modelId(), exp.promptId(), runId, null, res.usage());
+            try {
+                usage.record(exp.userId(), run.modelId(), exp.promptId(), runId, null, res.usage());
+            } catch (RuntimeException e) {
+                // the provider already answered (and may have billed): keep the response even if its usage row fails
+                log.error("Run {}: usage could not be recorded: {}", runId, e.toString());
+            }
             String text = res.text() == null ? "" : res.text();
             if ("TEXT".equals(exp.outputFormat()) && text.isBlank()) {
                 boolean truncated = Boolean.TRUE.equals(res.metadata() == null ? null : res.metadata().get("truncated"));

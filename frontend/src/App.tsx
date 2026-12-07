@@ -65,6 +65,7 @@ function Guard({ roles, children }: { roles: Role[]; children: ReactNode }) {
 
 const EVAL_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER", "ANALYST"];
 const COMPARE_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER"];
+const RUN_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER", "CONSUMER"];
 
 interface NavItem {
   to: string;
@@ -77,7 +78,7 @@ interface NavItem {
 
 const NAV: NavItem[] = [
   { to: "/", label: "Dashboard", group: "Build", icon: LayoutDashboard, end: true },
-  { to: "/playground", label: "Playground", group: "Build", icon: FlaskConical },
+  { to: "/playground", label: "Playground", group: "Build", icon: FlaskConical, roles: RUN_ROLES },
   { to: "/compare", label: "Compare Chat", group: "Build", icon: Columns3, roles: COMPARE_ROLES },
   { to: "/prompts", label: "Prompt Library", group: "Build", icon: BookOpen },
   { to: "/evals", label: "LLM Evals", group: "Build", icon: CheckCircle2, roles: EVAL_ROLES },
@@ -312,7 +313,7 @@ export default function App() {
             <Suspense fallback={<div className="py-12"><Spinner /></div>}>
               <Routes>
                 <Route path="/" element={<Dashboard />} />
-                <Route path="/playground" element={<Playground />} />
+                <Route path="/playground" element={<Guard roles={RUN_ROLES}><Playground /></Guard>} />
                 <Route path="/compare" element={<Guard roles={COMPARE_ROLES}><CompareChat /></Guard>} />
                 <Route path="/compare/:sessionId" element={<Guard roles={COMPARE_ROLES}><CompareChat /></Guard>} />
                 <Route path="/prompts" element={<Prompts />} />

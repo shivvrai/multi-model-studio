@@ -2,8 +2,10 @@ package com.promptlab.it;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.promptlab.TestSupport;
+import com.promptlab.evals.EvalService;
 import com.promptlab.seed.DemoDataSeeder;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -14,6 +16,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** LLM evals end to end in DEMO mode: suites, cases, graded runs, the LLM judge's usage, history/analytics split and roles. */
 class EvalIT extends TestSupport {
+
+    @Autowired EvalService evalService;
 
     long prompt() throws Exception {
         return doPost("creator", "/api/prompts", Map.of("name", "Payslip extraction", "userTemplate", "Extract the payslip:\n{{doc}}",
@@ -53,6 +57,7 @@ class EvalIT extends TestSupport {
 
         assertThat(run.path("run").path("status").asText()).isEqualTo("COMPLETED");
         assertThat(run.path("run").path("executionMode").asText()).isEqualTo("DEMO");
+        assertThat(run.path("run").path("judgePromptVersion").asText()).isEqualTo(EvalService.JUDGE_PROMPT_VERSION);
         assertThat(run.path("run").path("resultsDone").asInt()).isEqualTo(4);
         assertThat(run.path("run").path("resultsExpected").asInt()).isEqualTo(4);
         assertThat(run.path("leaderboard")).hasSize(2);
@@ -217,5 +222,64 @@ class EvalIT extends TestSupport {
         long suiteId = suite(draftPid);
         doPost("creator", "/api/evals/suites/" + suiteId + "/runs",
                 Map.of("modelIds", Arrays.asList((Long) null)), 400);
+    }
+
+    @Test
+    void awaitCompleteDeadlineUsesConfiguredTimeoutTimesTwo() {
+        long wsId = jdbc.sql("SELECT id FROM workspaces LIMIT 1").query(Long.class).single();
+        setSetting("execution.timeout_seconds", "120");
+        assertThat(evalService.awaitTimeoutSeconds(wsId)).isEqualTo(240L);
+        setSetting("execution.timeout_seconds", "5");
+        assertThat(evalService.awaitTimeoutSeconds(wsId)).isEqualTo(10L);
+    }
+
+    @Test
+    void selfJudgedRunIsAllowedAndFlaggedOnLeaderboard() throws Exception {
+        setMode("DEMO");
+        long m1 = modelId("gpt-6-luna");
+        long m2 = modelId("claude-haiku-5-5");
+        long suiteId = suite(prompt());
+        JsonNode run = doPost("writer", "/api/evals/suites/" + suiteId + "/runs?wait=true",
+                Map.of("modelIds", List.of(m1, m2), "judgeModelId", m1), 202);
+        assertThat(run.path("run").path("status").asText()).isEqualTo("COMPLETED");
+        assertThat(run.path("run").path("selfJudged").asBoolean()).isTrue();
+        for (JsonNode m : run.path("leaderboard")) {
+            assertThat(m.path("selfJudged").asBoolean()).isEqualTo(m.path("modelId").asLong() == m1);
+        }
+    }
+
+    @Test
+    void editingCaseAfterRunDoesNotAlterPastRunSnapshot() throws Exception {
+        setMode("DEMO");
+        long pid = prompt();
+        long suiteId = suite(pid);
+        JsonNode run = doPost("writer", "/api/evals/suites/" + suiteId + "/runs?wait=true", runBody(false), 202);
+        long runId = run.path("run").path("id").asLong();
+
+        JsonNode suiteDetail = doGet("creator", "/api/evals/suites/" + suiteId, 200);
+        JsonNode firstCase = suiteDetail.path("cases").get(0);
+        long caseId = firstCase.path("id").asLong();
+        String originalName = firstCase.path("name").asText();
+        String originalExpected = firstCase.path("expectedOutput").asText();
+        String originalDoc = firstCase.path("variableValues").path("doc").asText();
+
+        // Edit the live test case completely after run completion
+        doPut("creator", "/api/evals/cases/" + caseId, Map.of(
+                "name", "Edited Later",
+                "variableValues", Map.of("doc", "Changed doc text"),
+                "expectedOutput", "{\"employee_name\": \"Changed Person\"}",
+                "checks", List.of(Map.of("type", "contains", "value", "Changed"))
+        ), 200);
+
+        JsonNode past = doGet("analyst", "/api/evals/runs/" + runId, 200);
+        JsonNode snapCase = null;
+        for (JsonNode c : past.path("cases")) {
+            if (c.path("caseId").asLong() == caseId) snapCase = c;
+        }
+        assertThat(snapCase).isNotNull();
+        assertThat(snapCase.path("name").asText()).isEqualTo(originalName);
+        assertThat(snapCase.path("expectedOutput").asText()).isEqualTo(originalExpected);
+        assertThat(snapCase.path("variableValues").path("doc").asText()).isEqualTo(originalDoc);
+        assertThat(snapCase.path("checks")).hasSize(4);
     }
 }

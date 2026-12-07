@@ -9,22 +9,51 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.promptlab.common.Jsons;
 import com.promptlab.config.AppProperties;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.util.*;
 import java.util.stream.Collectors;
 
 /**
  * Anthropic Messages API adapter using the official Java SDK (com.anthropic:anthropic-java).
- * SDK retries are disabled so a failed run is reported once and retried only when the user asks.
+ * SDK retries are disabled so transient 429/502/503 responses are retried under PromptLab's bounded backoff and
+ * Retry-After policy before surfacing a failure.
  */
 @Component
 public class AnthropicAdapter implements ModelAdapter {
     private final AppProperties props;
+    private final int maxRetries;
+    private final long baseDelayMs;
+    private final long maxRetryAfterMs;
+    private final ProviderRetries.Sleeper sleeper;
     private volatile AnthropicClient client;
 
-    public AnthropicAdapter(AppProperties props) { this.props = props; }
+    @Autowired
+    public AnthropicAdapter(AppProperties props) {
+        this(props, ProviderRetries.DEFAULT_MAX_RETRIES, ProviderRetries.DEFAULT_BASE_DELAY_MS,
+                ProviderRetries.DEFAULT_MAX_RETRY_AFTER_MS, Thread::sleep);
+    }
+
+    AnthropicAdapter(AppProperties props, int maxRetries, long baseDelayMs, long maxRetryAfterMs,
+                     ProviderRetries.Sleeper sleeper) {
+        this.props = props;
+        this.maxRetries = maxRetries;
+        this.baseDelayMs = baseDelayMs;
+        this.maxRetryAfterMs = maxRetryAfterMs;
+        this.sleeper = sleeper;
+    }
+
+    private static String retryAfter(com.anthropic.core.http.Headers headers) {
+        if (headers == null) return null;
+        return headers.names().stream()
+                .filter(n -> n.equalsIgnoreCase("retry-after"))
+                .flatMap(n -> headers.values(n).stream())
+                .findFirst()
+                .orElse(null);
+    }
 
     @Override public String providerCode() { return "anthropic"; }
 
@@ -57,19 +86,31 @@ public class AnthropicAdapter implements ModelAdapter {
         }
         String mode = structuredMode(r);
         MessageCreateParams params = buildParams(r, mode);
-        Message msg;
-        try {
-            msg = client().messages().create(params);
-        } catch (UnauthorizedException | PermissionDeniedException e) {
-            throw new ProviderException(ProviderException.Type.AUTHENTICATION, "Anthropic: " + e.getMessage(), e.statusCode(), e);
-        } catch (RateLimitException e) {
-            throw new ProviderException(ProviderException.Type.RATE_LIMIT, "Anthropic: " + e.getMessage(), 429, e);
-        } catch (BadRequestException | NotFoundException | UnprocessableEntityException e) {
-            throw new ProviderException(ProviderException.Type.INVALID_REQUEST, "Anthropic: " + e.getMessage(), e.statusCode(), e);
-        } catch (AnthropicServiceException e) {
-            throw new ProviderException(ProviderException.Type.PROVIDER_ERROR, "Anthropic: " + e.getMessage(), e.statusCode(), e);
-        } catch (AnthropicIoException e) {
-            throw new ProviderException(ProviderException.Type.NETWORK, "Could not reach Anthropic: " + e.getMessage(), null, e);
+        Message msg = null;
+        for (int attempt = 0; attempt <= maxRetries; attempt++) {
+            try {
+                msg = client().messages().create(params);
+                break;
+            } catch (UnauthorizedException | PermissionDeniedException e) {
+                throw new ProviderException(ProviderException.Type.AUTHENTICATION, "Anthropic: " + e.getMessage(), e.statusCode(), e);
+            } catch (RateLimitException e) {
+                if (attempt < maxRetries) {
+                    ProviderRetries.pause("Anthropic", attempt, retryAfter(e.headers()), baseDelayMs, maxRetryAfterMs, Clock.systemUTC(), sleeper);
+                    continue;
+                }
+                throw new ProviderException(ProviderException.Type.RATE_LIMIT, "Anthropic: " + e.getMessage(), 429, e);
+            } catch (BadRequestException | NotFoundException | UnprocessableEntityException e) {
+                throw new ProviderException(ProviderException.Type.INVALID_REQUEST, "Anthropic: " + e.getMessage(), e.statusCode(), e);
+            } catch (AnthropicServiceException e) {
+                if (attempt < maxRetries && ProviderRetries.isRetryableStatus(e.statusCode())) {
+                    ProviderRetries.pause("Anthropic", attempt, retryAfter(e.headers()), baseDelayMs, maxRetryAfterMs, Clock.systemUTC(), sleeper);
+                    continue;
+                }
+                ProviderException.Type type = e.statusCode() == 429 ? ProviderException.Type.RATE_LIMIT : ProviderException.Type.PROVIDER_ERROR;
+                throw new ProviderException(type, "Anthropic: " + e.getMessage(), e.statusCode(), e);
+            } catch (AnthropicIoException e) {
+                throw new ProviderException(ProviderException.Type.NETWORK, "Could not reach Anthropic: " + e.getMessage(), null, e);
+            }
         }
         String stop = msg.stopReason().map(Object::toString).orElse(null);
         if ("refusal".equals(stop)) {

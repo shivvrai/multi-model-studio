@@ -118,10 +118,14 @@ export default function Usage() {
               <div className="mt-1.5 font-mono text-[22px] font-semibold tabular-nums">{fmtNum(d.data.totals.total_tokens)}</div>
             </Card>
             <Card className="p-4">
-              <SectionLabel>Estimated spend</SectionLabel>
-              <div className="mt-1.5 font-mono text-[22px] font-semibold tabular-nums">{fmtUsd(d.data.totals.estimated_spend)}</div>
+              {/* headline is real (live) spend only; simulated DEMO calls were never billed, so they are shown apart */}
+              <SectionLabel>Estimated spend (live)</SectionLabel>
+              <div className="mt-1.5 font-mono text-[22px] font-semibold tabular-nums">
+                {fmtUsd(Number(d.data.totals.spend_from_provider_usage) + Number(d.data.totals.spend_from_estimated_usage))}
+              </div>
               <div className="mt-1 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                {fmtUsd(d.data.totals.spend_from_provider_usage)} provider · {fmtUsd(d.data.totals.spend_from_estimated_usage)} est · {fmtUsd(d.data.totals.demo_spend)} demo
+                {fmtUsd(d.data.totals.spend_from_provider_usage)} provider · {fmtUsd(d.data.totals.spend_from_estimated_usage)} est
+                {Number(d.data.totals.demo_spend) > 0 && <> · +{fmtUsd(d.data.totals.demo_spend)} demo (not billed)</>}
               </div>
             </Card>
           </div>

@@ -169,49 +169,51 @@ export default function Settings() {
               <CardTitle>Context &amp; execution limits</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="grid gap-4 md:grid-cols-2">
-                {FIELDS.map((f) => (
-                  <div key={f.key} className={f.textarea ? "md:col-span-2" : undefined}>
-                    <Label htmlFor={`setting-${f.key}`}>{f.label}</Label>
-                    <p className="mb-1.5 text-[11.5px] text-[var(--text-muted)]">{f.hint}</p>
-                    {f.textarea ? (
-                      <Textarea
-                        id={`setting-${f.key}`}
-                        rows={4}
-                        disabled={!admin}
-                        value={draft[f.key] ?? ""}
-                        onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
-                      />
-                    ) : (
-                      <Input
-                        id={`setting-${f.key}`}
-                        mono
-                        disabled={!admin}
-                        value={draft[f.key] ?? ""}
-                        onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
-                      />
-                    )}
-                  </div>
-                ))}
-              </div>
-
               {admin ? (
-                <div className="flex justify-end">
-                  <Button
-                    onClick={() => {
-                      const changes: Record<string, string> = {};
-                      for (const f of FIELDS) {
-                        if (draft[f.key] !== data.settings[f.key]) changes[f.key] = draft[f.key] ?? "";
-                      }
-                      if (Object.keys(changes).length) void save(changes);
-                    }}
-                  >
-                    <Save className="h-3.5 w-3.5" />
-                    Save limits
-                  </Button>
-                </div>
+                <>
+                  <div className="grid gap-4 md:grid-cols-2">
+                    {FIELDS.map((f) => (
+                      <div key={f.key} className={f.textarea ? "md:col-span-2" : undefined}>
+                        <Label htmlFor={`setting-${f.key}`}>{f.label}</Label>
+                        <p className="mb-1.5 text-[11.5px] text-[var(--text-muted)]">{f.hint}</p>
+                        {f.textarea ? (
+                          <Textarea
+                            id={`setting-${f.key}`}
+                            rows={4}
+                            value={draft[f.key] ?? ""}
+                            onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
+                          />
+                        ) : (
+                          <Input
+                            id={`setting-${f.key}`}
+                            mono
+                            value={draft[f.key] ?? ""}
+                            onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
+                          />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex justify-end">
+                    <Button
+                      onClick={() => {
+                        const changes: Record<string, string> = {};
+                        for (const f of FIELDS) {
+                          if (draft[f.key] !== data.settings[f.key]) changes[f.key] = draft[f.key] ?? "";
+                        }
+                        if (Object.keys(changes).length) void save(changes);
+                      }}
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      Save limits
+                    </Button>
+                  </div>
+                </>
               ) : (
-                <p className="text-[12px] text-[var(--text-muted)]">Only administrators can edit these settings.</p>
+                <p className="text-[12.5px] text-[var(--text-muted)]">
+                  Internal workspace limits and chat system instructions are visible to administrators only.
+                </p>
               )}
             </CardContent>
           </Card>

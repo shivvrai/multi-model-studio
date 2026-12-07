@@ -51,6 +51,20 @@ class RoleAuthorizationIT extends TestSupport {
         doPut("creator", "/api/prompts/" + id + "/status", Map.of("status", "APPROVED"), 200);
         assertThat(doGet("consumer", "/api/prompts", 200).path("total").asInt()).isEqualTo(1);
         doPost("consumer", "/api/experiments?wait=true", run, 202);
+        // a writer's edit to an approved prompt needs re-approval before consumers can run it
+        assertThat(doPut("writer", "/api/prompts/" + id, Map.of("userTemplate", "unreviewed {{x}}"), 200)
+                .path("status").asText()).isEqualTo("DRAFT");
+        doPost("consumer", "/api/experiments", run, 404);
+        doPut("creator", "/api/prompts/" + id + "/status", Map.of("status", "APPROVED"), 200);
+        // the owner editing their own approved prompt keeps it approved
+        assertThat(doPut("creator", "/api/prompts/" + id, Map.of("userTemplate", "owner edit {{x}}"), 200)
+                .path("status").asText()).isEqualTo("APPROVED");
+        doPost("consumer", "/api/experiments?wait=true", run, 202);
+        // consumers run only the current approved version, never an older one
+        Map<String, Object> oldVersion = new HashMap<>(run);
+        oldVersion.put("versionNumber", 1);
+        doPost("consumer", "/api/experiments", oldVersion, 403);
+        doPost("creator", "/api/experiments?wait=true", oldVersion, 202);
         // archived prompts cannot be run by anyone
         doPut("admin", "/api/prompts/" + id + "/status", Map.of("status", "ARCHIVED"), 200);
         doPost("creator", "/api/experiments", run, 403);

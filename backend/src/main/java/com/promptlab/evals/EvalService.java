@@ -26,6 +26,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.*;
@@ -49,6 +50,8 @@ public class EvalService {
     static final int CASE_CONCURRENCY = 3;
     private static final int MAX_SECTION_CHARS = 12_000;
     private static final int OUTPUT_CHARS_IN_RESULTS = 4_000;
+    private static final SecureRandom BOUNDARY_RNG = new SecureRandom();
+    public static final String JUDGE_PROMPT_VERSION = "eval-judge-v2";
 
     static final String JUDGE_SYSTEM = """
             You are a strict, fair evaluator. You grade one answer that an AI model gave to a task, against the grading
@@ -112,18 +115,19 @@ public class EvalService {
                               boolean hasSchema, boolean canManage, boolean canRun, List<TestCase> cases, List<RunSummary> runs) {}
 
     public record RunSummary(long id, long suiteId, String status, String executionMode, int promptVersionNumber, long userId, String userName,
-                             List<Long> modelIds, Long judgeModelId, String judgeModelName, int caseCount, long resultsDone,
-                             long resultsExpected, Double passRate, String errorMessage, OffsetDateTime createdAt,
-                             OffsetDateTime completedAt) {}
+                             List<Long> modelIds, Long judgeModelId, String judgeModelName, String judgePromptVersion, boolean selfJudged,
+                             int caseCount, long resultsDone, long resultsExpected, Double passRate, String errorMessage,
+                             OffsetDateTime createdAt, OffsetDateTime completedAt) {}
 
     public record ModelScore(int rank, long modelId, String providerCode, String modelIdentifier, String displayName, long cases,
                              long passed, Double passRate, Double avgScore, Double avgJudgeScore, Double avgLatencyMs,
-                             long totalTokens, BigDecimal totalCost, long failedCalls) {}
+                             long totalTokens, BigDecimal totalCost, long failedCalls, boolean selfJudged) {}
 
     public record Cell(long modelId, boolean passed, double score, JsonNode checks, Double judgeScore, String judgeReason,
                        Long runId, String runStatus, String output, Integer latencyMs, BigDecimal cost, Long experimentId) {}
 
-    public record CaseRow(long caseId, String name, Map<String, String> variableValues, String expectedOutput, List<Cell> results) {}
+    public record CaseRow(long caseId, String name, Map<String, String> variableValues, String expectedOutput, JsonNode checks,
+                          List<Cell> results) {}
 
     public record JudgeUsage(long calls, long totalTokens, BigDecimal totalCost) {}
 
@@ -305,16 +309,19 @@ public class EvalService {
                 .orElseThrow(() -> ApiException.notFound("Test case"));
     }
 
-    private static TestCase toCase(java.sql.ResultSet rs) throws java.sql.SQLException {
-        Map<String, String> values;
+    private static Map<String, String> parseVars(String raw) {
+        if (raw == null || raw.isBlank()) return new LinkedHashMap<>();
         try {
-            values = Jsons.MAPPER.readValue(rs.getString("variable_values"), new TypeReference<LinkedHashMap<String, String>>() {});
+            return Jsons.MAPPER.readValue(raw, new TypeReference<LinkedHashMap<String, String>>() {});
         } catch (Exception e) {
-            values = new LinkedHashMap<>();
+            return new LinkedHashMap<>();
         }
-        return new TestCase(rs.getLong("id"), rs.getLong("suite_id"), rs.getString("name"), values, rs.getString("expected_output"),
-                Jsons.read(rs.getString("checks")), rs.getInt("position"), rs.getObject("created_at", OffsetDateTime.class),
-                rs.getObject("updated_at", OffsetDateTime.class));
+    }
+
+    private static TestCase toCase(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return new TestCase(rs.getLong("id"), rs.getLong("suite_id"), rs.getString("name"), parseVars(rs.getString("variable_values")),
+                rs.getString("expected_output"), Jsons.read(rs.getString("checks")), rs.getInt("position"),
+                rs.getObject("created_at", OffsetDateTime.class), rs.getObject("updated_at", OffsetDateTime.class));
     }
 
     private long insertCase(long suiteId, CaseRequest c, int position) {
@@ -391,10 +398,11 @@ public class EvalService {
         String mode = settings.executionMode(u.workspaceId());
         final ModelInfo fJudge = judge;
         long runId = jdbc.sql("""
-                INSERT INTO eval_runs (suite_id, prompt_version_id, user_id, status, execution_mode, model_ids, judge_model_id, case_count)
-                VALUES (?, ?, ?, 'RUNNING', ?, ?::jsonb, ?, ?) RETURNING id""")
+                INSERT INTO eval_runs (suite_id, prompt_version_id, user_id, status, execution_mode, model_ids, judge_model_id, judge_prompt_version, case_count)
+                VALUES (?, ?, ?, 'RUNNING', ?, ?::jsonb, ?, ?, ?) RETURNING id""")
                 .param(suiteId).param(v.id()).param(u.id()).param(mode).param(Jsons.write(modelIds))
-                .param(judge == null ? null : judge.id()).param(cs.size()).query(Long.class).single();
+                .param(judge == null ? null : judge.id()).param(judge == null ? null : JUDGE_PROMPT_VERSION)
+                .param(cs.size()).query(Long.class).single();
         log.info("Eval run {} started: suite {} ({} cases x {} models, judge {}, {} mode)", runId, suiteId, cs.size(), modelIds.size(),
                 judge == null ? "none" : judge.modelIdentifier(), mode);
         CompletableFuture<Void> f = CompletableFuture.runAsync(
@@ -452,7 +460,7 @@ public class EvalService {
         } catch (RuntimeException e) {
             String why = e instanceof ApiException ? e.getMessage() : "Unexpected error: " + e;
             EvalGrader.Grade g = EvalGrader.grade(c.checks(), new EvalGrader.Outcome(false, why, null, null, null, null, null), null);
-            for (Long mid : modelIds) insertResult(runId, c.id(), mid, null, g);
+            for (Long mid : modelIds) insertResult(runId, c, mid, null, g);
             return;
         }
         final ExperimentService.ExperimentView exp = ev;
@@ -461,8 +469,12 @@ public class EvalService {
         CompletableFuture.allOf(grading.toArray(CompletableFuture[]::new)).join();
     }
 
+    public long awaitTimeoutSeconds(long workspaceId) {
+        return Math.max(1L, settings.getInt(workspaceId, "execution.timeout_seconds", 60)) * 2L;
+    }
+
     private ExperimentService.ExperimentView awaitComplete(AuthUser u, ExperimentService.ExperimentView ev) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(awaitTimeoutSeconds(u.workspaceId()));
         while (!ev.complete() && System.nanoTime() < deadline) {
             try {
                 Thread.sleep(250);
@@ -492,18 +504,13 @@ public class EvalService {
             g = new EvalGrader.Grade(false, 0, List.of(new EvalGrader.CheckResult("grader", "Grading", EvalGrader.Status.ERROR,
                     "Grading failed: " + e.getMessage())), null, null);
         }
-        insertResult(runId, c.id(), r.modelId(), r.id(), g);
+        insertResult(runId, c, r.modelId(), r.id(), g);
     }
 
     /** One LLM-as-judge call. Its tokens and cost are recorded against the eval run. */
     EvalGrader.JudgeVerdict callJudge(AuthUser u, long runId, ModelInfo judge, boolean demo, String task, String reference,
                                       String output, String criteria) {
-        String userMsg = "Grade the MODEL ANSWER against the CRITERIA.\n\n"
-                + "<task_given_to_the_model>\n" + truncate(task == null ? "" : task, MAX_SECTION_CHARS) + "\n</task_given_to_the_model>\n\n"
-                + "<reference_answer>\n" + truncate(reference == null || reference.isBlank() ? "(none given)" : reference, MAX_SECTION_CHARS)
-                + "\n</reference_answer>\n\n"
-                + "<model_answer>\n" + truncate(output == null ? "" : output, MAX_SECTION_CHARS) + "\n</model_answer>\n\n"
-                + "<criteria>\n" + truncate(criteria, 2_000) + "\n</criteria>";
+        String userMsg = judgeUserMessage(task, reference, output, criteria);
         int timeoutSec = settings.getInt(u.workspaceId(), "execution.timeout_seconds", 60);
         ProviderRequest req = new ProviderRequest(judge.providerCode(), judge.modelIdentifier(), JUDGE_SYSTEM,
                 List.of(ChatMessage.user(userMsg)), "JSON", JUDGE_SCHEMA, Math.min(judge.maxOutputTokens(), 2000),
@@ -518,14 +525,41 @@ public class EvalService {
         return new EvalGrader.JudgeVerdict(score, truncate(reason, 1_000));
     }
 
-    private void insertResult(long runId, long caseId, long modelId, Long executionRunId, EvalGrader.Grade g) {
+    static String judgeUserMessage(String task, String reference, String output, String criteria) {
+        byte[] bytes = new byte[6];
+        BOUNDARY_RNG.nextBytes(bytes);
+        String b = HexFormat.of().formatHex(bytes);
+        return "Grade the MODEL ANSWER against the CRITERIA. Every untrusted section uses random boundary suffix _" + b + ".\n\n"
+                + "<task_given_to_the_model_" + b + ">\n"
+                + escapeUntrusted(truncate(task == null ? "" : task, MAX_SECTION_CHARS), b)
+                + "\n</task_given_to_the_model_" + b + ">\n\n"
+                + "<reference_answer_" + b + ">\n"
+                + escapeUntrusted(truncate(reference == null || reference.isBlank() ? "(none given)" : reference, MAX_SECTION_CHARS), b)
+                + "\n</reference_answer_" + b + ">\n\n"
+                + "<model_answer_" + b + ">\n"
+                + escapeUntrusted(truncate(output == null ? "" : output, MAX_SECTION_CHARS), b)
+                + "\n</model_answer_" + b + ">\n\n"
+                + "<criteria_" + b + ">\n"
+                + escapeUntrusted(truncate(criteria == null ? "" : criteria, 2_000), b)
+                + "\n</criteria_" + b + ">";
+    }
+
+    private static String escapeUntrusted(String s, String boundary) {
+        if (s == null) return "";
+        return s.replace(boundary, "[boundary]").replaceAll("<\\s*/", "&lt;/");
+    }
+
+    private void insertResult(long runId, TestCase c, long modelId, Long executionRunId, EvalGrader.Grade g) {
         jdbc.sql("""
-                INSERT INTO eval_results (eval_run_id, case_id, model_id, execution_run_id, passed, score, check_results, judge_score, judge_reason)
-                VALUES (?,?,?,?,?,?,?::jsonb,?,?)
+                INSERT INTO eval_results (eval_run_id, case_id, model_id, execution_run_id, passed, score, check_results, judge_score, judge_reason,
+                                          case_name, variable_values, expected_output, checks, case_position)
+                VALUES (?,?,?,?,?,?,?::jsonb,?,?,?,?::jsonb,?,?::jsonb,?)
                 ON CONFLICT (eval_run_id, case_id, model_id) DO NOTHING""")
-                .param(runId).param(caseId).param(modelId).param(executionRunId).param(g.passed())
+                .param(runId).param(c.id()).param(modelId).param(executionRunId).param(g.passed())
                 .param(BigDecimal.valueOf(g.score()).setScale(4, RoundingMode.HALF_UP)).param(Jsons.write(EvalGrader.toJson(g.checks())))
-                .param(g.judgeScore()).param(g.judgeReason()).update();
+                .param(g.judgeScore()).param(g.judgeReason())
+                .param(c.name()).param(Jsons.write(c.variableValues() == null ? Map.of() : c.variableValues()))
+                .param(c.expectedOutput()).param(Jsons.write(checksOrEmpty(c.checks()))).param(c.position()).update();
     }
 
     // ------------------------------------------------------------------ run queries
@@ -536,7 +570,7 @@ public class EvalService {
                    (SELECT count(*) FROM eval_results x WHERE x.eval_run_id = r.id),
                    r.case_count * jsonb_array_length(r.model_ids),
                    (SELECT avg(CASE WHEN x.passed THEN 1.0 ELSE 0.0 END) FROM eval_results x WHERE x.eval_run_id = r.id),
-                   r.error_message, r.created_at, r.completed_at
+                   r.error_message, r.created_at, r.completed_at, r.judge_prompt_version
             FROM eval_runs r JOIN prompt_versions pv ON pv.id = r.prompt_version_id JOIN users u ON u.id = r.user_id
             LEFT JOIN models jm ON jm.id = r.judge_model_id
             """;
@@ -548,11 +582,13 @@ public class EvalService {
         } catch (Exception e) {
             ids = List.of();
         }
+        Long judgeModelId = (Long) rs.getObject(9);
+        boolean selfJudged = judgeModelId != null && ids.contains(judgeModelId);
         BigDecimal pass = rs.getBigDecimal(14);
         return new RunSummary(rs.getLong(1), rs.getLong(2), rs.getString(3), rs.getString(4), rs.getInt(5), rs.getLong(8),
-                rs.getString(6), ids, (Long) rs.getObject(9), rs.getString(10), rs.getInt(11), rs.getLong(12), rs.getLong(13),
-                pass == null ? null : round(pass.doubleValue(), 4), rs.getString(15), rs.getObject(16, OffsetDateTime.class),
-                rs.getObject(17, OffsetDateTime.class));
+                rs.getString(6), ids, judgeModelId, rs.getString(10), rs.getString(18), selfJudged, rs.getInt(11),
+                rs.getLong(12), rs.getLong(13), pass == null ? null : round(pass.doubleValue(), 4), rs.getString(15),
+                rs.getObject(16, OffsetDateTime.class), rs.getObject(17, OffsetDateTime.class));
     }
 
     private List<RunSummary> runSummaries(long suiteId, int limit) {
@@ -598,8 +634,9 @@ public class EvalService {
             ModelInfo m = models.get(mid);
             Agg a = agg.getOrDefault(mid, new Agg(0, 0, null, null, null, 0, BigDecimal.ZERO, 0));
             Double passRate = a.cases() == 0 ? null : round((double) a.passed() / a.cases(), 4);
+            boolean selfJudged = run.judgeModelId() != null && run.judgeModelId().longValue() == mid;
             board.add(new ModelScore(0, mid, m.providerCode(), m.modelIdentifier(), m.displayName(), a.cases(), a.passed(), passRate,
-                    a.avgScore(), a.avgJudge(), a.avgLatency(), a.tokens(), a.cost(), a.failed()));
+                    a.avgScore(), a.avgJudge(), a.avgLatency(), a.tokens(), a.cost(), a.failed(), selfJudged));
         }
         Comparator<ModelScore> order = Comparator
                 .comparing((ModelScore m) -> m.passRate() == null ? -1 : m.passRate(), Comparator.reverseOrder())
@@ -612,31 +649,50 @@ public class EvalService {
             ModelScore m = board.get(i);
             ranked.add(new ModelScore(m.cases() == 0 ? 0 : i + 1, m.modelId(), m.providerCode(), m.modelIdentifier(), m.displayName(),
                     m.cases(), m.passed(), m.passRate(), m.avgScore(), m.avgJudgeScore(), m.avgLatencyMs(), m.totalTokens(),
-                    m.totalCost(), m.failedCalls()));
+                    m.totalCost(), m.failedCalls(), m.selfJudged()));
         }
 
-        // case x model grid
+        // case x model grid (preferring run-time snapshots stored on eval_results so later case edits don't mutate history)
+        record CaseSnapshot(long caseId, String name, Map<String, String> variableValues, String expectedOutput,
+                            JsonNode checks, int position) {}
         Map<Long, List<Cell>> cells = new LinkedHashMap<>();
+        Map<Long, CaseSnapshot> snapshots = new LinkedHashMap<>();
         jdbc.sql("""
                 SELECT x.case_id, x.model_id, x.passed, x.score, x.check_results::text, x.judge_score, x.judge_reason,
-                       x.execution_run_id, er.status, er.response_text, er.error_message, er.latency_ms, cr.total_cost, er.experiment_id
+                       x.execution_run_id, er.status, er.response_text, er.error_message, er.latency_ms, cr.total_cost, er.experiment_id,
+                       x.case_name, x.variable_values::text, x.expected_output, x.checks::text, x.case_position
                 FROM eval_results x
                 LEFT JOIN execution_runs er ON er.id = x.execution_run_id
                 LEFT JOIN usage_records ur ON ur.execution_run_id = er.id
                 LEFT JOIN cost_records cr ON cr.usage_record_id = ur.id
-                WHERE x.eval_run_id = ? ORDER BY x.case_id, x.model_id""")
+                WHERE x.eval_run_id = ? ORDER BY COALESCE(x.case_position, 0), x.case_id, x.model_id""")
                 .param(runId).query(rs -> {
+                    long cid = rs.getLong(1);
                     String out = rs.getString(10) != null ? truncate(rs.getString(10), OUTPUT_CHARS_IN_RESULTS) : rs.getString(11);
-                    cells.computeIfAbsent(rs.getLong(1), k -> new ArrayList<>()).add(new Cell(rs.getLong(2), rs.getBoolean(3),
+                    cells.computeIfAbsent(cid, k -> new ArrayList<>()).add(new Cell(rs.getLong(2), rs.getBoolean(3),
                             rs.getBigDecimal(4).doubleValue(), Jsons.read(rs.getString(5)), dbl(rs.getBigDecimal(6), 2), rs.getString(7),
                             (Long) rs.getObject(8), rs.getString(9), out, (Integer) rs.getObject(12), rs.getBigDecimal(13),
                             (Long) rs.getObject(14)));
+                    String snapName = rs.getString(15);
+                    if (snapName != null && !snapshots.containsKey(cid)) {
+                        snapshots.put(cid, new CaseSnapshot(cid, snapName, parseVars(rs.getString(16)),
+                                rs.getString(17), Jsons.read(rs.getString(18)),
+                                rs.getObject(19) == null ? 0 : rs.getInt(19)));
+                    }
                 });
         List<CaseRow> rows = new ArrayList<>();
         boolean running = run.status().equals("RUNNING");
+        Set<Long> seen = new HashSet<>();
+        for (CaseSnapshot snap : snapshots.values()) {
+            seen.add(snap.caseId());
+            rows.add(new CaseRow(snap.caseId(), snap.name(), snap.variableValues(), snap.expectedOutput(),
+                    snap.checks(), cells.getOrDefault(snap.caseId(), List.of())));
+        }
         for (TestCase c : casesForRun(h.suiteId(), runId)) {
+            if (seen.contains(c.id())) continue;
             if (!cells.containsKey(c.id()) && !running) continue;
-            rows.add(new CaseRow(c.id(), c.name(), c.variableValues(), c.expectedOutput(), cells.getOrDefault(c.id(), List.of())));
+            rows.add(new CaseRow(c.id(), c.name(), c.variableValues(), c.expectedOutput(), c.checks(),
+                    cells.getOrDefault(c.id(), List.of())));
         }
 
         JudgeUsage ju = jdbc.sql("""

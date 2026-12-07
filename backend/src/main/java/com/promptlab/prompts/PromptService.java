@@ -77,6 +77,11 @@ public class PromptService {
         return canEdit(u, status, ownerId);
     }
 
+    /** ADMIN, or the PROMPT_CREATOR who owns the prompt, may approve, archive or restore it. */
+    public boolean canChangeStatus(AuthUser u, long ownerId) {
+        return u.isAdmin() || (u.id() == ownerId && u.has(Role.PROMPT_CREATOR));
+    }
+
     public boolean canSeeDrafts(AuthUser u) { return u.hasAny(Role.ADMIN, Role.PROMPT_CREATOR, Role.PROMPT_WRITER, Role.ANALYST); }
 
     // ------------------------------------------------------------------ queries
@@ -174,6 +179,10 @@ public class PromptService {
                         .param(id).query(Integer.class).single();
                 long vid = insertVersion(id, next, c, changeNote, u.id());
                 jdbc.sql("UPDATE prompts SET current_version_id = ? WHERE id = ?").param(vid).param(id).update();
+                // Approval covers the content that was reviewed. When someone who cannot approve (a writer) changes an
+                // approved prompt, it goes back to DRAFT so consumers never run unreviewed content.
+                if (p.status() == Status.APPROVED && !canChangeStatus(u, p.ownerId()))
+                    jdbc.sql("UPDATE prompts SET status = 'DRAFT' WHERE id = ?").param(id).update();
             }
         }
         jdbc.sql("UPDATE prompts SET updated_at = now() WHERE id = ?").param(id).update();
@@ -183,7 +192,7 @@ public class PromptService {
     @Transactional
     public Prompt setStatus(AuthUser u, long id, Status status) {
         Prompt p = get(u, id);
-        boolean allowed = u.isAdmin() || (u.id() == p.ownerId() && u.has(Role.PROMPT_CREATOR));
+        boolean allowed = canChangeStatus(u, p.ownerId());
         if (!allowed) throw ApiException.forbidden("Only an ADMIN or the prompt's creator can change its status");
         jdbc.sql("UPDATE prompts SET status = ?, updated_at = now() WHERE id = ?").param(status.name()).param(id).update();
         return get(u, id);
