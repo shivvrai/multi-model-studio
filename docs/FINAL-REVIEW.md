@@ -5,7 +5,7 @@ Date: 2026-12-07 · Branch: `fix/final-review` (from `fix/audit-quick-wins` @ 4a
 How this was checked: the backend jar was started against the **`promptlab_test`** database with `PROMPTLAB_MODE=demo`,
 model sync off and provider keys blanked, on port 8091. Every role (`admin`, `creator`, `writer`, `consumer`, `analyst`,
 password `demo1234`) was driven through the REST API the UI uses (curl, HTTP Basic). Code was read for the paths below.
-The role table used is the one in README.md §2 ("Username | Role | Can do"), which restates the brief.
+Roles were checked against the brief's own table (Admin: users, roles, models, settings; Prompt Creator: create and save prompts; Prompt Writer: edit existing prompts; Consumer: execute approved prompts and view results; Analyst: usage and spend analytics). README.md §2 matches it.
 
 ## 1. Brief compliance
 
