@@ -358,9 +358,19 @@ Workspace settings (admin, **Settings** page) are stored in the database:
 | Chat system instructions | a general assistant prompt (answer directly, use Markdown, use the shared context, never invent facts) |
 | Execution mode | from `PROMPTLAB_MODE` (default AUTO) |
 
-## 7. Known limitations
+## 7. Production readiness / known limitations
 
-- Authentication is a local demo login, not SSO or OAuth. Credentials are kept in browser `sessionStorage`. Run it only on localhost.
+PromptLab is built as an internal team workstation and includes a `prod` Spring profile (`application-prod.yml`, requiring `PROMPTLAB_DB_PASSWORD`, disabling Swagger/OpenAPI docs, and disabling demo user seeding). Before exposing it as a multi-user production service, note the following architectural limitations:
+
+- **Authentication (no SSO / JWT):** Authentication uses local database accounts with HTTP Basic credentials stored in browser `sessionStorage`, rather than OIDC/SAML SSO or short-lived HttpOnly JWT/session cookies.
+- **TLS enforcement:** The Spring Boot server serves HTTP by default; terminate TLS/HTTPS at a trusted reverse proxy or ingress before running outside localhost.
+- **PII & secret redaction:** Prompts, shared threads/memories, eval inputs/outputs, and judge payloads are stored verbatim in PostgreSQL without automated PII or secret redaction.
+- **Single-workspace multi-tenancy:** Although tables carry `workspace_id`, there is no self-serve tenant onboarding, cross-tenant key KMS isolation, or per-tenant noisy-neighbor rate limiting.
+- **Run cancellation & cost caps:** Experiment, chat, compare, and eval jobs run on in-process virtual threads. In-flight eval runs cannot be cancelled mid-run, there are no automated per-run or per-workspace hard spend caps (to prevent runaway token spend), and a backend restart mid-run leaves those runs marked `RUNNING`.
+- **Temperature, seed & multi-trial (`pass@k`) controls:** Eval and comparison calls do not yet expose configurable `temperature`/`seed` parameters or run `k` repeated stochastic trials (`pass@k` / `pass^k`).
+- **Statistical significance:** Eval and compare leaderboards report point pass rates and average judge scores without confidence intervals, bootstrap error bars, or paired statistical significance tests.
+- **Swap-and-rejudge position bias controls:** Compare Chat shuffles candidate order per turn to mitigate position bias, but does not execute swapped AB/BA multi-pass rejudging to measure or average out judge order sensitivity.
+- **CI runner:** Evals execute via the web UI and REST API; there is no headless CLI or CI/CD runner (for example GitHub Actions gating on pass-rate thresholds).
 - Relevance retrieval uses PostgreSQL full-text search, not embeddings (by design: no vector database).
 - Spend is estimated from token counts multiplied by stored prices. These pricing modifiers are not modelled:
   - batch discounts
@@ -368,11 +378,8 @@ Workspace settings (admin, **Settings** page) are stored in the database:
   - priority or fast tiers
   - cache-write premiums
   - server-tool fees (web search and similar)
-- Experiment, chat and eval jobs run on in-process virtual threads. A backend restart in the middle of a run leaves that run marked RUNNING.
-- An LLM judge is itself a model: it can be wrong or biased (for example toward its own provider's style). Pin its criteria to observable facts, and prefer rule checks where they work.
+- An LLM judge is itself a model: it can be wrong or biased (for example toward its own provider's style, or self-judging when included in the evaluated models). Pin its criteria to observable facts, and prefer rule checks where they work.
 - Anthropic structured outputs reject some JSON Schema keywords (`minimum`, `maximum`, `minLength`, `maxLength`, `maxItems`, `minItems` above 1, and others). PromptLab sends Anthropic a copy without them, with the constraint written into the field description, and still validates the response against the full schema. A response can therefore come back schema-INVALID on those constraints. See [Anthropic's list](https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations).
-- The optional live provider smoke test has not been run by the author, because it needs paid keys. Model discovery was tested against fake
-  OpenAI and Anthropic servers that answer like the real List Models APIs, not against the real ones.
-- OpenAI's model list carries no limits or capabilities, so OpenAI context windows are assumed (128K) and JSON Schema support is assumed for
-  current GPT and o-series models. Adjust a model in **Model Registry** if a provider documents other values.
+- The optional live provider smoke test has not been run by the author, because it needs paid keys. Model discovery was tested against fake OpenAI and Anthropic servers that answer like the real List Models APIs, not against the real ones.
+- OpenAI's model list carries no limits or capabilities, so OpenAI context windows are assumed (128K) and JSON Schema support is assumed for current GPT and o-series models. Adjust a model in **Model Registry** if a provider documents other values.
 - Chat replies arrive whole, not streamed token by token.
