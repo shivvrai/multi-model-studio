@@ -141,7 +141,7 @@ public class AnthropicAdapter implements ModelAdapter {
     MessageCreateParams buildParams(ProviderRequest r, String mode) {
         String system = Objects.requireNonNullElse(r.system(), "");
         if (r.wantsJson() && !"NATIVE_SCHEMA".equals(mode)) {
-            system = (system.isBlank() ? "" : system + "\n\n") + Conversations.JSON_INSTRUCTION;
+            system = (system.isBlank() ? "" : system + "\n\n") + Conversations.jsonInstruction(r, mode);
         }
         MessageCreateParams.Builder b = MessageCreateParams.builder()
                 .model(r.modelIdentifier())

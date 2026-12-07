@@ -221,6 +221,7 @@ No model name is built into the code. On every start the backend calls each prov
 - Models with a price in the bundled catalog (`backend/src/main/resources/pricing/catalog.json`, copied from the official pricing pages)
   get that price. Any other model still runs; its cost shows as *price not set* until an admin adds a price.
 - Nothing is preselected anywhere: you choose the models for every run, chat and eval yourself.
+- JSON output uses one of three modes per model, shown on each result card: **native schema** (the schema goes to the provider's structured-output API), **JSON mode** (the provider only guarantees valid JSON) or **prompt only**. In JSON mode and prompt only, the JSON Schema is written into the system prompt so the model sees the exact field names and case-sensitive enum values. Every reply is still validated strictly against the full schema. Models behind a custom `OPENAI_BASE_URL` start in prompt only; tick *Native JSON schema* in **Model Registry** if your gateway supports it.
 
 After you add or change a key, restart the backend, or click **Model Registry → Refresh from API keys** (admin) if only the provider side changed.
 An admin can still switch single models off, or add one by hand for a model the list does not show.
@@ -329,6 +330,7 @@ Required behaviour and the tests that cover it:
 | 19 | Eval runs grade every case on every model, record judge usage, stay out of history, and follow the roles | `EvalIT` (4 tests) |
 | 20 | Anthropic gets a schema its structured outputs accept; the full schema is still checked after the call | `AnthropicSchemaTest` |
 | 21 | Models come only from the keys: listed chat models are registered with reported limits and catalog prices; unlisted, keyless or rejected-key models are unavailable; pins replace the list; admin choices survive a refresh | `ModelDiscoveryIT` (4 tests, fake OpenAI and Anthropic servers), `ModelDiscoveryRulesTest` (4 tests) |
+| 22 | Models without native structured output get the JSON Schema in the system prompt; native-schema calls don't get it twice | `SchemaInPromptTest` (3 tests) |
 
 The automated suite never uses real keys (the test profile blanks them) and registers its own fixture models.
 
