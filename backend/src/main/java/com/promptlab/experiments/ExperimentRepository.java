@@ -111,6 +111,14 @@ public class ExperimentRepository {
                 .param(status).param(errorType).param(message).param(latencyMs).param(Jsons.jsonb(metadata)).param(runId).update();
     }
 
+    /** Marks a run FAILED only if it has not reached a final status yet (used when the runner itself breaks). */
+    public void markFailedIfUnfinished(long runId, String errorType, String message) {
+        jdbc.sql("""
+                UPDATE execution_runs SET status = 'FAILED', error_type = ?, error_message = ?, completed_at = now()
+                WHERE id = ? AND status IN ('PENDING','RUNNING')""")
+                .param(errorType).param(message).param(runId).update();
+    }
+
     /** @return false when another request already retried this run (two clicks on Retry must not start two attempts) */
     public boolean supersede(long runId) {
         return jdbc.sql("UPDATE execution_runs SET superseded = TRUE WHERE id = ? AND NOT superseded").param(runId).update() == 1;

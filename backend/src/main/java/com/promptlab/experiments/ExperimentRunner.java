@@ -38,7 +38,24 @@ public class ExperimentRunner {
         this.settings = settings;
     }
 
+    /**
+     * Never throws and never leaves the run PENDING or RUNNING: anything unexpected (a database hiccup, a bad setting)
+     * ends the run as FAILED / INTERNAL_ERROR, so the experiment completes and the UI stops polling.
+     */
     public void execute(long runId, long workspaceId) {
+        try {
+            executeRun(runId, workspaceId);
+        } catch (RuntimeException e) {
+            log.error("Run {} failed before it could finish: {}", runId, e.toString());
+            try {
+                repo.markFailedIfUnfinished(runId, "INTERNAL_ERROR", "Unexpected error while executing the run");
+            } catch (RuntimeException again) {
+                log.error("Run {} could not be marked as failed: {}", runId, again.toString());
+            }
+        }
+    }
+
+    private void executeRun(long runId, long workspaceId) {
         ExperimentRepository.RunRow run = repo.run(runId).orElseThrow();
         ExperimentRepository.ExperimentRow exp = repo.find(run.experimentId()).orElseThrow();
         ModelInfo model;
