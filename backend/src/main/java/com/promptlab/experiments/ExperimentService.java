@@ -100,8 +100,11 @@ public class ExperimentService {
         if (r.promptId() != null) {
             PromptService.Prompt p = prompts.get(u, r.promptId());
             if (!p.canExecute()) {
-                throw ApiException.forbidden(p.status() == PromptService.Status.ARCHIVED ? "Archived prompts cannot be executed"
-                        : "You may only execute APPROVED prompts");
+                throw ApiException.forbidden(switch (p.status()) {
+                    case ARCHIVED -> "Archived prompts cannot be executed";
+                    case APPROVED -> "Your role cannot execute prompts";
+                    default -> "You may only execute APPROVED prompts";
+                });
             }
             PromptService.Version v = r.versionNumber() == null ? p.currentVersion() : prompts.versionOf(u, p.id(), r.versionNumber());
             promptId = p.id();
