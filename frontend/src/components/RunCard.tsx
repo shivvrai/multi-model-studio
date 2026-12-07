@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { Download, RotateCcw } from "lucide-react";
+import { RotateCcw } from "lucide-react";
 import { post } from "../api";
 import type { Run } from "../types";
-import { Badge, CopyButton, ErrorBox, Spinner, download, fmtNum, fmtUsd } from "../ui";
+import { Badge, CopyButton, ErrorBox, Spinner, fmtNum, fmtUsd } from "../ui";
+import AnswerView from "./AnswerView";
 import { Alert } from "./ui/alert";
 import { ProviderBadge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -11,11 +12,6 @@ import { CodeViewer } from "./ui/code-viewer";
 import { useToast } from "./ui/toast";
 
 const SOURCE_LABEL: Record<string, string> = { PROVIDER: "provider-reported", ESTIMATED: "estimated", DEMO: "demo" };
-
-function pretty(text: string | null) {
-  if (!text) return "";
-  try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; }
-}
 
 export default function RunCard({
   run,
@@ -37,7 +33,6 @@ export default function RunCard({
   const busy = run.status === "PENDING" || run.status === "RUNNING";
   const failed = run.status === "FAILED" || run.status === "TIMEOUT";
   const ttft = run.ttftMs ?? (typeof run.providerMetadata?.ttftMs === "number" ? run.providerMetadata.ttftMs : null);
-  const output = format === "JSON" && run.jsonParseStatus === "VALID" ? pretty(run.responseText) : run.responseText ?? "";
 
   return (
     <Card className={failed ? "border-[var(--error-border)]" : undefined}>
@@ -154,28 +149,16 @@ export default function RunCard({
               </Alert>
             )}
 
-            {output ? (
-              format === "JSON" && run.jsonParseStatus === "VALID" ? (
-                <CodeViewer code={output} language="json" title="Response JSON" maxHeightClass="max-h-72" />
-              ) : (
-                <pre className="max-h-72 overflow-auto rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)] p-3 font-mono text-[12px] leading-relaxed text-[var(--text)] whitespace-pre-wrap break-words">
-                  {output}
-                </pre>
-              )
-            ) : (
-              <div className="rounded-[8px] border border-dashed border-[var(--border)] p-3 text-[12px] text-[var(--text-muted)]">
-                (empty response)
-              </div>
-            )}
+            <AnswerView
+              text={run.responseText ?? ""}
+              defaultMode={format === "JSON" ? "json" : "text"}
+              storageKey={`run-${run.id}`}
+              downloadFilename={`run-${run.id}.json`}
+              maxHeightClass="max-h-72"
+            />
 
             <div className="flex flex-wrap items-center gap-2">
               <CopyButton text={run.responseText ?? ""} />
-              {format === "JSON" && run.jsonParseStatus === "VALID" && (
-                <Button size="sm" variant="outline" onClick={() => download(`run-${run.id}.json`, output)}>
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Download JSON</span>
-                </Button>
-              )}
             </div>
           </div>
         )}

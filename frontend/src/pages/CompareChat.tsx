@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { get, patch, post, put, streamSse } from "../api";
 import { useAuth } from "../auth";
+import AnswerView from "../components/AnswerView";
 import Markdown from "../components/Markdown";
 import ModelPicker from "../components/ModelPicker";
 import { Alert } from "../components/ui/alert";
@@ -999,9 +1000,13 @@ function Session({
                             )}
 
                             {r.status === "COMPLETE" && !isEditing && (
-                              <div className="text-[13px] leading-relaxed text-[var(--text)]">
-                                <Markdown text={r.content} />
-                              </div>
+                              <AnswerView
+                                text={r.content}
+                                defaultMode="text"
+                                storageKey={`compare-reply-${r.id}`}
+                                downloadFilename={`${r.modelDisplayName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-turn-${t.id}.json`}
+                                maxHeightClass="max-h-80"
+                              />
                             )}
 
                             {r.status === "COMPLETE" && isEditing && (
