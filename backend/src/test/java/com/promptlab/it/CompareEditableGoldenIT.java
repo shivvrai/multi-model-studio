@@ -138,4 +138,36 @@ class CompareEditableGoldenIT extends TestSupport {
         doPost("creator", "/api/compare-chats",
                 Map.of("title", "Custom model compare", "modelIds", List.of(m1, custom), "judgeModelId", custom), 201);
     }
+
+    @Test
+    void adminViewingTeamCompareCannotExportOtherUsersSessionsToEvalSuite() throws Exception {
+        long m1 = modelId("gpt-6-luna");
+        long m2 = modelId("claude-haiku-5-5");
+
+        JsonNode creatorSession = doPost("creator", "/api/compare-chats",
+                Map.of("title", "Creator Private Session", "modelIds", List.of(m1, m2)), 201);
+        long csid = creatorSession.path("id").asLong();
+        doPost("creator", "/api/compare-chats/" + csid + "/golden/manual",
+                Map.of("question", "Confidential creator Q?", "referenceAnswer", "Creator reference"), 201);
+
+        // Admin can still view creator's session and golden set via allTeam
+        assertThat(doGet("admin", "/api/compare-chats?allTeam=true", 200)).hasSize(1);
+        assertThat(doGet("admin", "/api/compare-chats/golden?allTeam=true", 200)).hasSize(1);
+
+        // Exporting creator's session directly fails with 403
+        doPost("admin", "/api/compare-chats/golden/eval-suite",
+                Map.of("name", "Forbidden export", "sessionId", csid), 403);
+
+        // Admin also creates an own session + manual golden item, then exports with allTeam=true
+        JsonNode adminSession = doPost("admin", "/api/compare-chats",
+                Map.of("title", "Admin Own Session", "modelIds", List.of(m1, m2)), 201);
+        long asid = adminSession.path("id").asLong();
+        doPost("admin", "/api/compare-chats/" + asid + "/golden/manual",
+                Map.of("question", "Admin own Q?", "referenceAnswer", "Admin reference"), 201);
+
+        JsonNode exported = doPost("admin", "/api/compare-chats/golden/eval-suite",
+                Map.of("name", "Admin Scoped Export", "allTeam", true), 201);
+        assertThat(exported.path("cases")).hasSize(1);
+        assertThat(exported.path("cases").get(0).path("name").asText()).isEqualTo("Admin own Q?");
+    }
 }

@@ -1777,7 +1777,7 @@ function Golden({ sessionId, allTeam, onChanged }: { sessionId: number; allTeam:
             <code className="rounded bg-[var(--panel-subtle)] px-1 font-mono text-[11px] text-[var(--accent)]">
               {"{{question}}"}
             </code>
-            ), up to the 50 newest entries.
+            ), up to the 50 newest entries. Exports include only your own compare sessions.
           </p>
 
           <Table>

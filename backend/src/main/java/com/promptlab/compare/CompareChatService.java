@@ -830,7 +830,11 @@ public class CompareChatService {
      */
     public EvalService.SuiteDetail exportToEvalSuite(AuthUser u, String name, Long sessionId, boolean allTeam) {
         requireUse(u);
-        List<GoldenItem> items = golden(u, sessionId, allTeam);
+        if (sessionId != null && requireOwned(u, sessionId).ownerId() != u.id()) {
+            throw ApiException.forbidden("Exporting to an eval suite only includes your own compare chat sessions");
+        }
+        // Admins may inspect team sessions, but exporting to a shared eval suite only includes the exporter's own sessions.
+        List<GoldenItem> items = golden(u, sessionId, false);
         if (items.isEmpty()) throw ApiException.badRequest("No golden answers yet: pick the best answer on some questions first");
         List<GoldenItem> chosen = items.subList(0, Math.min(items.size(), EvalService.MAX_CASES));
         long promptId = goldenPrompt(u);
