@@ -87,7 +87,31 @@ class ProviderNormalizationTest {
         assertThat(om.readTree(a.text()).path("gross_salary").asDouble()).isEqualTo(1850000d);
     }
 
+    @Test
+    void consecutiveUserTurnsPreserveTurnBoundaryInsteadOfMerging() {
+        OpenAiAdapter a = new OpenAiAdapter(props);
+        ProviderRequest r = new ProviderRequest("openai", "gpt-6-luna", "sys",
+                List.of(ChatMessage.user("hi how are you"), ChatMessage.user("what did I ask previously?")),
+                "TEXT", null, 100, false, false);
+        var normalized = invokeVisibleForTest(a, r);
+        assertThat(normalized).hasSize(3);
+        assertThat(normalized.get(0)).isEqualTo(ChatMessage.user("hi how are you"));
+        assertThat(normalized.get(1).role()).isEqualTo("assistant");
+        assertThat(normalized.get(2)).isEqualTo(ChatMessage.user("what did I ask previously?"));
+    }
+
     // package-private helpers are reached through small reflection shims to keep production visibility tight
+    @SuppressWarnings("unchecked")
+    static List<ChatMessage> invokeVisibleForTest(OpenAiAdapter a, ProviderRequest r) {
+        try {
+            var m = OpenAiAdapter.class.getDeclaredMethod("visibleForTest", ProviderRequest.class);
+            m.setAccessible(true);
+            return (List<ChatMessage>) m.invoke(a, r);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
     static ProviderResult invokeParse(OpenAiAdapter a, ProviderRequest r, int status, String body) throws Exception {
         var m = OpenAiAdapter.class.getDeclaredMethod("parse", ProviderRequest.class, int.class, String.class, String.class);
         m.setAccessible(true);

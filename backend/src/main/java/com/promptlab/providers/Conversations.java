@@ -6,9 +6,12 @@ import java.util.List;
 final class Conversations {
     private Conversations() {}
 
+    static final String UNANSWERED_TURN_PLACEHOLDER = "(No reply was saved for this turn.)";
+
     /**
-     * Makes a message list acceptable to strict providers: drops blanks, merges consecutive same-role turns,
-     * ensures the list starts and ends with a user turn.
+     * Makes a message list acceptable to strict providers: drops blanks, preserves separate unanswered user turns by
+     * inserting a placeholder assistant bridge (instead of merging separate turns into one prompt), merges consecutive
+     * assistant turns, and ensures the list starts and ends with a user turn.
      */
     static List<ChatMessage> normalize(List<ChatMessage> in) {
         List<ChatMessage> out = new ArrayList<>();
@@ -16,8 +19,13 @@ final class Conversations {
             if (m.content() == null || m.content().isBlank()) continue;
             String role = "assistant".equals(m.role()) ? "assistant" : "user";
             if (!out.isEmpty() && out.get(out.size() - 1).role().equals(role)) {
-                ChatMessage prev = out.remove(out.size() - 1);
-                out.add(new ChatMessage(role, prev.content() + "\n\n" + m.content()));
+                if ("user".equals(role)) {
+                    out.add(ChatMessage.assistant(UNANSWERED_TURN_PLACEHOLDER));
+                    out.add(new ChatMessage(role, m.content()));
+                } else {
+                    ChatMessage prev = out.remove(out.size() - 1);
+                    out.add(new ChatMessage(role, prev.content() + "\n\n" + m.content()));
+                }
             } else {
                 out.add(new ChatMessage(role, m.content()));
             }
