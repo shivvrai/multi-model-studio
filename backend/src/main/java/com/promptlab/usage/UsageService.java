@@ -80,7 +80,21 @@ public class UsageService {
     /** Usage + cost snapshot for a run or message, shaped for API responses. */
     public Map<String, Object> forRun(long runId) { return find("execution_run_id", runId); }
 
-    public Map<String, Object> forMessage(long messageId) { return find("message_id", messageId); }
+    /** Usage + cost snapshots for several runs in one query, keyed by run id (runs without usage are absent). */
+    public Map<Long, Map<String, Object>> forRuns(java.util.Collection<Long> runIds) {
+        if (runIds.isEmpty()) return Map.of();
+        Map<Long, Map<String, Object>> out = new java.util.HashMap<>();
+        jdbc.sql("""
+                SELECT ur.execution_run_id, ur.input_tokens, ur.output_tokens, ur.total_tokens, ur.cached_input_tokens, ur.reasoning_tokens,
+                       ur.usage_source, cr.total_cost, cr.input_cost, cr.output_cost, cr.currency, cr.cost_basis, cr.pricing_version,
+                       cr.pricing_id, cr.input_rate_per_token, cr.output_rate_per_token, cr.long_context_applied
+                FROM usage_records ur LEFT JOIN cost_records cr ON cr.usage_record_id = ur.id
+                WHERE ur.execution_run_id IN (:ids)""").param("ids", runIds).query().listOfRows()
+                .forEach(row -> out.put(((Number) row.get("execution_run_id")).longValue(), row));
+        return out;
+    }
+
+        public Map<String, Object> forMessage(long messageId) { return find("message_id", messageId); }
 
     private Map<String, Object> find(String col, long id) {
         return jdbc.sql("""

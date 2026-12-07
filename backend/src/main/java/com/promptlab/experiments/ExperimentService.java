@@ -204,7 +204,10 @@ public class ExperimentService {
     public ExperimentView get(AuthUser u, long id) {
         ExperimentRepository.ExperimentRow e = repo.find(id).orElseThrow(() -> ApiException.notFound("Experiment"));
         if (e.userId() != u.id() && !canViewAll(u)) throw ApiException.notFound("Experiment");
-        List<RunView> runs = repo.runs(id).stream().map(this::toView).toList();
+        List<ExperimentRepository.RunRow> rows = repo.runs(id);
+        // one query for every run's usage and cost instead of one per run (this view is polled every second)
+        Map<Long, Map<String, Object>> usageByRun = usage.forRuns(rows.stream().map(ExperimentRepository.RunRow::id).toList());
+        List<RunView> runs = rows.stream().map(r -> toView(r, usageByRun.get(r.id()))).toList();
         boolean complete = runs.stream().noneMatch(r -> r.status().equals("PENDING") || r.status().equals("RUNNING"));
         return new ExperimentView(e.id(), e.title(), e.userId(), e.userName(), e.promptId(), e.promptName(), e.promptVersionId(),
                 e.promptVersionNumber(), e.systemSnapshot(), e.templateSnapshot(), e.resolvedPrompt(), e.variableValues(),
@@ -217,8 +220,9 @@ public class ExperimentService {
         return toView(r);
     }
 
-    RunView toView(ExperimentRepository.RunRow r) {
-        Map<String, Object> raw = usage.forRun(r.id());
+    RunView toView(ExperimentRepository.RunRow r) { return toView(r, usage.forRun(r.id())); }
+
+    private RunView toView(ExperimentRepository.RunRow r, Map<String, Object> raw) {
         Map<String, Object> usageMap = null, costMap = null;
         if (raw != null) {
             usageMap = new LinkedHashMap<>();
