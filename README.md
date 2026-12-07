@@ -110,7 +110,7 @@ Sign in at http://localhost:5173 with one of the seeded demo users. They all use
 |---|---|---|
 | `admin` | ADMIN | Everything: users, roles, projects, models, pricing, settings, live/demo switch |
 | `creator` | PROMPT_CREATOR | Create and save prompts, edit and approve their own prompts, run prompts |
-| `writer` | PROMPT_WRITER | Edit any existing (non-archived) prompt; every save is a new version. Cannot create or approve |
+| `writer` | PROMPT_WRITER | Edit any existing (non-archived) prompt; every save is a new version. Cannot create or approve, so a content edit to an APPROVED prompt sends it back to DRAFT until its creator or an admin approves it again |
 | `consumer` | CONSUMER | Run approved prompts only (no ad-hoc prompts, no editing) |
 | `analyst` | ANALYST | Usage and spend analytics and all execution history (read only) |
 
