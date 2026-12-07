@@ -51,6 +51,7 @@ public class EvalService {
     private static final int MAX_SECTION_CHARS = 12_000;
     private static final int OUTPUT_CHARS_IN_RESULTS = 4_000;
     private static final SecureRandom BOUNDARY_RNG = new SecureRandom();
+    public static final String JUDGE_PROMPT_VERSION = "eval-judge-v2";
 
     static final String JUDGE_SYSTEM = """
             You are a strict, fair evaluator. You grade one answer that an AI model gave to a task, against the grading
@@ -114,9 +115,9 @@ public class EvalService {
                               boolean hasSchema, boolean canManage, boolean canRun, List<TestCase> cases, List<RunSummary> runs) {}
 
     public record RunSummary(long id, long suiteId, String status, String executionMode, int promptVersionNumber, long userId, String userName,
-                             List<Long> modelIds, Long judgeModelId, String judgeModelName, boolean selfJudged, int caseCount, long resultsDone,
-                             long resultsExpected, Double passRate, String errorMessage, OffsetDateTime createdAt,
-                             OffsetDateTime completedAt) {}
+                             List<Long> modelIds, Long judgeModelId, String judgeModelName, String judgePromptVersion, boolean selfJudged,
+                             int caseCount, long resultsDone, long resultsExpected, Double passRate, String errorMessage,
+                             OffsetDateTime createdAt, OffsetDateTime completedAt) {}
 
     public record ModelScore(int rank, long modelId, String providerCode, String modelIdentifier, String displayName, long cases,
                              long passed, Double passRate, Double avgScore, Double avgJudgeScore, Double avgLatencyMs,
@@ -393,10 +394,11 @@ public class EvalService {
         String mode = settings.executionMode(u.workspaceId());
         final ModelInfo fJudge = judge;
         long runId = jdbc.sql("""
-                INSERT INTO eval_runs (suite_id, prompt_version_id, user_id, status, execution_mode, model_ids, judge_model_id, case_count)
-                VALUES (?, ?, ?, 'RUNNING', ?, ?::jsonb, ?, ?) RETURNING id""")
+                INSERT INTO eval_runs (suite_id, prompt_version_id, user_id, status, execution_mode, model_ids, judge_model_id, judge_prompt_version, case_count)
+                VALUES (?, ?, ?, 'RUNNING', ?, ?::jsonb, ?, ?, ?) RETURNING id""")
                 .param(suiteId).param(v.id()).param(u.id()).param(mode).param(Jsons.write(modelIds))
-                .param(judge == null ? null : judge.id()).param(cs.size()).query(Long.class).single();
+                .param(judge == null ? null : judge.id()).param(judge == null ? null : JUDGE_PROMPT_VERSION)
+                .param(cs.size()).query(Long.class).single();
         log.info("Eval run {} started: suite {} ({} cases x {} models, judge {}, {} mode)", runId, suiteId, cs.size(), modelIds.size(),
                 judge == null ? "none" : judge.modelIdentifier(), mode);
         CompletableFuture<Void> f = CompletableFuture.runAsync(
@@ -561,7 +563,7 @@ public class EvalService {
                    (SELECT count(*) FROM eval_results x WHERE x.eval_run_id = r.id),
                    r.case_count * jsonb_array_length(r.model_ids),
                    (SELECT avg(CASE WHEN x.passed THEN 1.0 ELSE 0.0 END) FROM eval_results x WHERE x.eval_run_id = r.id),
-                   r.error_message, r.created_at, r.completed_at
+                   r.error_message, r.created_at, r.completed_at, r.judge_prompt_version
             FROM eval_runs r JOIN prompt_versions pv ON pv.id = r.prompt_version_id JOIN users u ON u.id = r.user_id
             LEFT JOIN models jm ON jm.id = r.judge_model_id
             """;
@@ -577,9 +579,9 @@ public class EvalService {
         boolean selfJudged = judgeModelId != null && ids.contains(judgeModelId);
         BigDecimal pass = rs.getBigDecimal(14);
         return new RunSummary(rs.getLong(1), rs.getLong(2), rs.getString(3), rs.getString(4), rs.getInt(5), rs.getLong(8),
-                rs.getString(6), ids, judgeModelId, rs.getString(10), selfJudged, rs.getInt(11), rs.getLong(12), rs.getLong(13),
-                pass == null ? null : round(pass.doubleValue(), 4), rs.getString(15), rs.getObject(16, OffsetDateTime.class),
-                rs.getObject(17, OffsetDateTime.class));
+                rs.getString(6), ids, judgeModelId, rs.getString(10), rs.getString(18), selfJudged, rs.getInt(11),
+                rs.getLong(12), rs.getLong(13), pass == null ? null : round(pass.doubleValue(), 4), rs.getString(15),
+                rs.getObject(16, OffsetDateTime.class), rs.getObject(17, OffsetDateTime.class));
     }
 
     private List<RunSummary> runSummaries(long suiteId, int limit) {

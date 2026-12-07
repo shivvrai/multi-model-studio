@@ -96,8 +96,8 @@ public class CompareChatService {
 
     public record Turn(long id, long sessionId, String question, boolean isManual, Long bestModelId, String goldenSource,
                        String goldenAnswer, OffsetDateTime goldenUpdatedAt, String judgeStatus, Long judgeModelId,
-                       boolean selfJudged, Long judgeBestModelId, String judgeSummary, String judgeError,
-                       Map<String, Object> judgeUsage, OffsetDateTime createdAt, List<Reply> replies) {}
+                       String judgePromptVersion, boolean selfJudged, Long judgeBestModelId, String judgeSummary,
+                       String judgeError, Map<String, Object> judgeUsage, OffsetDateTime createdAt, List<Reply> replies) {}
 
     public record SessionDetail(Session session, List<ModelInfo> models, ModelInfo judgeModel, List<Turn> turns) {}
 
@@ -158,12 +158,13 @@ public class CompareChatService {
 
     private record TurnRow(long id, long sessionId, String question, boolean isManual, Long bestModelId, String goldenSource,
                            String goldenAnswer, OffsetDateTime goldenUpdatedAt, String judgeStatus, Long judgeModelId,
-                           Long judgeBestModelId, String judgeSummary, String judgeError, OffsetDateTime createdAt) {}
+                           String judgePromptVersion, Long judgeBestModelId, String judgeSummary, String judgeError,
+                           OffsetDateTime createdAt) {}
 
     private static final RowMapper<TurnRow> TURN = (rs, i) -> new TurnRow(rs.getLong("id"), rs.getLong("session_id"), rs.getString("question"),
             rs.getBoolean("is_manual"), (Long) rs.getObject("best_model_id"), rs.getString("golden_source"),
             rs.getString("golden_answer"), rs.getObject("golden_updated_at", OffsetDateTime.class),
-            rs.getString("judge_status"), (Long) rs.getObject("judge_model_id"),
+            rs.getString("judge_status"), (Long) rs.getObject("judge_model_id"), rs.getString("judge_prompt_version"),
             (Long) rs.getObject("judge_best_model_id"), rs.getString("judge_summary"), rs.getString("judge_error"),
             rs.getObject("created_at", OffsetDateTime.class));
 
@@ -263,8 +264,8 @@ public class CompareChatService {
         for (ReplyRow r : rs) out.add(toReply(r, cache));
         boolean selfJudged = t.judgeModelId() != null && rs.stream().anyMatch(r -> r.modelId() == t.judgeModelId());
         return new Turn(t.id(), t.sessionId(), t.question(), t.isManual(), t.bestModelId(), t.goldenSource(), t.goldenAnswer(),
-                t.goldenUpdatedAt(), t.judgeStatus(), t.judgeModelId(), selfJudged, t.judgeBestModelId(), t.judgeSummary(), t.judgeError(),
-                t.judgeStatus().equals("NONE") ? null : judgeUsage(t.id()), t.createdAt(), out);
+                t.goldenUpdatedAt(), t.judgeStatus(), t.judgeModelId(), t.judgePromptVersion(), selfJudged, t.judgeBestModelId(),
+                t.judgeSummary(), t.judgeError(), t.judgeStatus().equals("NONE") ? null : judgeUsage(t.id()), t.createdAt(), out);
     }
 
     private Reply toReply(ReplyRow r, Map<Long, ModelInfo> cache) {
@@ -542,8 +543,8 @@ public class CompareChatService {
             }
         } catch (ProviderException | IllegalStateException e) {
             String msg = e instanceof ProviderException pe ? pe.type() + ": " + pe.getMessage() : "The judge's reply was not usable: " + e.getMessage();
-            jdbc.sql("UPDATE arena_turns SET judge_status = 'FAILED', judge_model_id = ?, judge_error = ? WHERE id = ?")
-                    .param(judge.id()).param(msg).param(turnId).update();
+            jdbc.sql("UPDATE arena_turns SET judge_status = 'FAILED', judge_model_id = ?, judge_prompt_version = ?, judge_error = ? WHERE id = ?")
+                    .param(judge.id()).param(CompareJudge.JUDGE_PROMPT_VERSION).param(msg).param(turnId).update();
             return turn(u, turnId);
         }
         applyVerdict(turnId, judge.id(), v);
@@ -557,8 +558,9 @@ public class CompareChatService {
                     .param(r.score()).param(r.reason()).param(turnId).param(r.key()).update();
         }
         jdbc.sql("""
-                UPDATE arena_turns SET judge_status = 'DONE', judge_model_id = ?, judge_best_model_id = ?, judge_summary = ?, judge_error = NULL
-                WHERE id = ?""").param(judgeId).param(v.bestKey()).param(v.summary()).param(turnId).update();
+                UPDATE arena_turns SET judge_status = 'DONE', judge_model_id = ?, judge_prompt_version = ?, judge_best_model_id = ?,
+                       judge_summary = ?, judge_error = NULL
+                WHERE id = ?""").param(judgeId).param(CompareJudge.JUDGE_PROMPT_VERSION).param(v.bestKey()).param(v.summary()).param(turnId).update();
     }
 
     // ------------------------------------------------------------------ human feedback

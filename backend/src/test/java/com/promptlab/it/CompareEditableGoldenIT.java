@@ -2,6 +2,7 @@ package com.promptlab.it;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.promptlab.TestSupport;
+import com.promptlab.compare.CompareJudge;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -187,6 +188,7 @@ class CompareEditableGoldenIT extends TestSupport {
         doPost("creator", "/api/compare-chats/turns/" + turnId + "/answers/" + m2 + "?retry=false", null, 200);
         JsonNode judged = doPost("creator", "/api/compare-chats/turns/" + turnId + "/judge", Map.of(), 200);
         assertThat(judged.path("selfJudged").asBoolean()).isTrue();
+        assertThat(judged.path("judgePromptVersion").asText()).isEqualTo(CompareJudge.JUDGE_PROMPT_VERSION);
 
         JsonNode stats = doGet("creator", "/api/compare-chats/stats?sessionId=" + sid, 200);
         assertThat(stats.path("selfJudged").asBoolean()).isTrue();

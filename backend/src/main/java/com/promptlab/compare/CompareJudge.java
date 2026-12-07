@@ -22,6 +22,7 @@ public final class CompareJudge {
     private CompareJudge() {}
 
     private static final SecureRandom BOUNDARY_RNG = new SecureRandom();
+    public static final String JUDGE_PROMPT_VERSION = "compare-judge-v2";
 
     /** Each answer is sent to the judge as input tokens; ~1,000 tokens per answer is enough to judge it. */
     static final int MAX_ANSWER_CHARS = 4_000;

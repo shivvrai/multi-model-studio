@@ -57,6 +57,7 @@ class EvalIT extends TestSupport {
 
         assertThat(run.path("run").path("status").asText()).isEqualTo("COMPLETED");
         assertThat(run.path("run").path("executionMode").asText()).isEqualTo("DEMO");
+        assertThat(run.path("run").path("judgePromptVersion").asText()).isEqualTo(EvalService.JUDGE_PROMPT_VERSION);
         assertThat(run.path("run").path("resultsDone").asInt()).isEqualTo(4);
         assertThat(run.path("run").path("resultsExpected").asInt()).isEqualTo(4);
         assertThat(run.path("leaderboard")).hasSize(2);

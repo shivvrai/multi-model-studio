@@ -287,6 +287,7 @@ export interface EvalRunSummary {
   modelIds: number[];
   judgeModelId: number | null;
   judgeModelName: string | null;
+  judgePromptVersion: string | null;
   selfJudged: boolean;
   caseCount: number;
   resultsDone: number;
@@ -413,6 +414,7 @@ export interface CompareTurn {
   goldenUpdatedAt: string | null;
   judgeStatus: "NONE" | "DONE" | "FAILED";
   judgeModelId: number | null;
+  judgePromptVersion: string | null;
   selfJudged: boolean;
   judgeBestModelId: number | null;
   judgeSummary: string | null;
