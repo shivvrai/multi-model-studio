@@ -79,7 +79,7 @@ export async function streamSse<T = any>(
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Accept: "text/event-stream",
+      Accept: "text/event-stream, application/json",
       ...(token ? { Authorization: `Basic ${token}` } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),

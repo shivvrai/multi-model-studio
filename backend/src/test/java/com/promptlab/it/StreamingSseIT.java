@@ -47,9 +47,15 @@ class StreamingSseIT extends TestSupport {
         long mOpenAi = modelId("gpt-6-luna");
         long mAnthropic = modelId("claude-haiku-5-5");
 
-        // Analyst cannot execute prompts -> rejected synchronously before SSE starts
-        doPost("analyst", "/api/experiments/stream",
-                Map.of("userTemplate", "Hello", "modelIds", List.of(mOpenAi)), 403);
+        // Analyst cannot execute prompts -> rejected synchronously with JSON ApiError even with text/event-stream Accept
+        MvcResult denied = mvc.perform(post("/api/experiments/stream")
+                        .with(httpBasic("analyst", PW))
+                        .header("Accept", "text/event-stream")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of("userTemplate", "Hello", "modelIds", List.of(mOpenAi)))))
+                .andReturn();
+        assertThat(denied.getResponse().getStatus()).isEqualTo(403);
+        assertThat(mapper.readTree(denied.getResponse().getContentAsString()).path("code").asText()).isEqualTo("FORBIDDEN");
 
         List<JsonNode> events = performSse("creator", "/api/experiments/stream",
                 Map.of("userTemplate", "Explain caching [[demo:fail:anthropic]]", "modelIds", List.of(mOpenAi, mAnthropic)));
