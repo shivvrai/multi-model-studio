@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { get } from "../api";
+import { ApiError, get } from "../api";
 import { useAuth } from "../auth";
 import type { Experiment } from "../types";
 import { Badge, ErrorBox, fmtDate } from "../ui";
@@ -20,28 +20,38 @@ export default function ExperimentResults({ experimentId, initial }: { experimen
   useEffect(() => {
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
+    let retryDelay = 1000;
     const load = async () => {
       try {
         const e = await get<Experiment>(`/api/experiments/${experimentId}`);
         if (!live) return;
         setExp(e);
         setError(null);
+        retryDelay = 1000;
         if (!e.complete) timer = setTimeout(load, 1000);
       } catch (err) {
-        if (live) setError(err);
+        if (!live) return;
+        setError(err);
+        // a network blip or server error should not freeze the cards: keep trying with backoff (not for 4xx answers)
+        const transient = !(err instanceof ApiError) || err.status >= 500;
+        if (transient) {
+          timer = setTimeout(load, retryDelay);
+          retryDelay = Math.min(retryDelay * 2, 15000);
+        }
       }
     };
     load();
     return () => { live = false; clearTimeout(timer); };
   }, [experimentId, tick]);
 
-  if (error) return <ErrorBox error={error} />;
+  if (error && !exp) return <ErrorBox error={error} />;
   if (!exp) return null;
   const visible = exp.runs.filter((r) => !r.superseded);
   const history = exp.runs.filter((r) => r.superseded);
 
   return (
     <section className="mt-6 space-y-4">
+      {error != null && <ErrorBox error={error} />}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
           <h3 className="text-[16px] font-semibold text-[var(--text)] m-0">{exp.title}</h3>
