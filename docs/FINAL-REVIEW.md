@@ -57,13 +57,13 @@ Roles were checked against the brief's own table (Admin: users, roles, models, s
 | P2 | Medium | Fixed in 2e3164f (`RoleAuthorizationIT.promptPermissions`; README role table updated) |
 | P3 | Low | Fixed in 79bd696 |
 | P4 | Low | Fixed in 19f20fb |
-| P5 | Low | Not fixed: unlikely failure path; listed for follow-up |
-| P6 | Low | Not fixed: bounded by the 6-model cap, indexed lookups |
-| P7 | Low | Not fixed: UX polish, no data impact |
-| P8 | Low | Not fixed: needs an `approved_version_id` column and migration; P2 already blocks the common path |
-| P9 | Low | Not fixed: demo spend is labelled and split out in the response |
+| P5 | Low | Fixed in b4c73bc (`ExperimentRunnerRobustnessTest`) |
+| P6 | Low | Fixed in e184baa (one usage query per experiment read) |
+| P7 | Low | Fixed in c67f680 (retries with backoff up to 15 s on network/5xx errors, cards stay visible) |
+| P8 | Low | Fixed in 6d77979 (users who cannot edit the prompt run only its current version; `RoleAuthorizationIT`) |
+| P9 | Low | Fixed in 7b34bd0 (headline shows live spend; demo spend shown apart as not billed) |
 
-Verification after fixes: `./mvnw test` 95 tests, 0 failures, 0 errors (BUILD SUCCESS); `npm run build` succeeded.
+Verification after all fixes: `./mvnw test` 96 tests, 0 failures, 0 errors (BUILD SUCCESS); frontend `npm run build` succeeded; mcp-server `npm test` 6/6 passed.
 
 Severity: Critical / High / Medium / Low. "Out of scope" = beyond the brief, kept as known limitation (README §7).
 
