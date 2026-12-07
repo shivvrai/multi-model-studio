@@ -91,7 +91,7 @@ public class OpenAiAdapter implements ModelAdapter {
         ArrayNode msgs = body.putArray("messages");
         String system = r.system() == null ? "" : r.system();
         String mode = structuredMode(r);
-        if (r.wantsJson()) system = (system.isBlank() ? "" : system + "\n\n") + Conversations.JSON_INSTRUCTION;
+        if (r.wantsJson()) system = (system.isBlank() ? "" : system + "\n\n") + Conversations.jsonInstruction(r, mode);
         if (!system.isBlank()) msgs.addObject().put("role", "system").put("content", system);
         for (ChatMessage m : Conversations.normalize(r.messages())) msgs.addObject().put("role", m.role()).put("content", m.content());
         body.put("max_completion_tokens", r.maxOutputTokens());
@@ -153,6 +153,7 @@ public class OpenAiAdapter implements ModelAdapter {
 
     static TokenUsage estimate(ProviderRequest r, String output) {
         StringBuilder sb = new StringBuilder(r.system() == null ? "" : r.system());
+        if (r.wantsJson()) sb.append(Conversations.jsonInstruction(r, structuredMode(r))); // the schema text is input too
         r.messages().forEach(m -> sb.append(m.content()));
         return new TokenUsage(TokenUsage.estimateTokens(sb.toString()), TokenUsage.estimateTokens(output), 0, 0, UsageSource.ESTIMATED);
     }

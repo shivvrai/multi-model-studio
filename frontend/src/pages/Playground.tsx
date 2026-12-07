@@ -93,16 +93,21 @@ export default function Playground() {
     }
     const resolveVars = (src: string) =>
       src.replace(VAR_RE, (full, name: string) => valMap.get(name) ?? full);
-    const tokens = estTokens(resolveVars(system)) + estTokens(resolveVars(template));
-    return (models.data ?? []).filter((m) => selected.includes(m.id)).map((m) => ({
+    const promptTokens = estTokens(resolveVars(system)) + estTokens(resolveVars(template));
+    // models without native structured output get the JSON Schema written into the system prompt
+    const schemaTokens = format === "JSON" && schemaText.trim() ? estTokens(schemaText) + 60 : 0;
+    return (models.data ?? []).filter((m) => selected.includes(m.id)).map((m) => {
+      const tokens = promptTokens + (m.supportsNativeJsonSchema ? 0 : schemaTokens);
+      return {
       id: m.id,
       displayName: m.displayName,
       tokens,
       maxOut: Math.min(m.maxOutputTokens, settingsMaxOut),
       contextWindowTokens: m.contextWindowTokens,
       cost: m.activePricing ? (tokens * m.activePricing.inputPricePerMtok) / 1e6 : null,
-    }));
-  }, [system, template, values, varNames, declared, selected, models.data, settingsMaxOut]);
+      };
+    });
+  }, [system, template, values, varNames, declared, selected, models.data, settingsMaxOut, format, schemaText]);
   const overLimit = estimate.filter((e) => e.tokens + e.maxOut > e.contextWindowTokens);
 
   async function run() {
@@ -343,7 +348,7 @@ export default function Playground() {
 
             {estimate.length > 0 && (
               <div className="rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)] px-3 py-2 font-mono text-[11.5px] tabular-nums text-[var(--text-muted)]">
-                Pre-run estimate: ~{estimate[0].tokens.toLocaleString()} input tokens/model ({estimate.map((e) => fmtUsd(e.cost)).join(" / ")} input only).
+                Pre-run estimate: up to ~{Math.max(...estimate.map((e) => e.tokens)).toLocaleString()} input tokens/model ({estimate.map((e) => fmtUsd(e.cost)).join(" / ")} input only).
               </div>
             )}
 

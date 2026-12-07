@@ -32,4 +32,22 @@ final class Conversations {
     }
 
     static final String JSON_INSTRUCTION = "Respond with a single valid JSON document only. Do not wrap it in markdown code fences and do not add commentary.";
+
+    /**
+     * The JSON instructions to append to the system prompt. Without native structured output (JSON_MODE or PROMPT_ONLY)
+     * the model would never see the schema, so it is written into the prompt; in NATIVE_SCHEMA mode the provider already
+     * receives it through the API and it is not sent twice. Validation after the call stays strict either way.
+     */
+    static String jsonInstruction(ProviderRequest r, String mode) {
+        if (r.schema() == null || r.schema().isNull() || "NATIVE_SCHEMA".equals(mode)) return JSON_INSTRUCTION;
+        String schema;
+        try {
+            schema = com.promptlab.common.Jsons.MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(r.schema());
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            schema = r.schema().toString();
+        }
+        return JSON_INSTRUCTION + "\n\nYour JSON must follow this JSON Schema exactly: use these exact field names, include every "
+                + "required key, and use enum values exactly as written (they are case-sensitive).\n<json_schema>\n" + schema
+                + "\n</json_schema>";
+    }
 }
