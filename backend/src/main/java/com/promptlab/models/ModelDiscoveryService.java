@@ -11,6 +11,7 @@ import com.promptlab.config.AppProperties;
 import com.promptlab.providers.AnthropicAdapter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.annotation.Order;
@@ -24,7 +25,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.*;
 import java.util.regex.Pattern;
 
@@ -59,17 +62,25 @@ public class ModelDiscoveryService {
     private final AppProperties props;
     private final ModelRegistryService registry;
     private final PriceCatalog catalog;
+    private final PricingSource pricingSource;
     private final TransactionTemplate tx;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     private volatile SyncResult last;
 
     public ModelDiscoveryService(JdbcClient jdbc, AppProperties props, ModelRegistryService registry, PriceCatalog catalog,
                                  TransactionTemplate tx) {
+        this(jdbc, props, registry, catalog, tx, null);
+    }
+
+    @Autowired
+    public ModelDiscoveryService(JdbcClient jdbc, AppProperties props, ModelRegistryService registry, PriceCatalog catalog,
+                                 TransactionTemplate tx, PricingSource pricingSource) {
         this.jdbc = jdbc;
         this.props = props;
         this.registry = registry;
         this.catalog = catalog;
         this.tx = tx;
+        this.pricingSource = pricingSource;
     }
 
     public Optional<SyncResult> last() { return Optional.ofNullable(last); }
@@ -166,6 +177,12 @@ public class ModelDiscoveryService {
         Optional<Map<String, Object>> existing = jdbc.sql("SELECT id, source FROM models WHERE provider_code = ? AND model_identifier = ?")
                 .param(provider).param(f.id()).query().listOfRows().stream().findFirst();
         Defaults d = defaults(provider, f.id());
+        Optional<PricingSource.MappedEntry> community = pricingSource == null
+                ? Optional.empty()
+                : pricingSource.findBundled(provider, f.id(), f.displayName());
+        Integer defaultCtx = community.map(PricingSource.MappedEntry::contextWindowTokens).orElse(d.context);
+        Integer defaultMaxOut = community.map(PricingSource.MappedEntry::maxOutputTokens).orElse(d.maxOutput);
+        if (defaultMaxOut != null && defaultCtx != null && defaultMaxOut > defaultCtx) defaultMaxOut = d.maxOutput;
         long id;
         boolean added;
         if (existing.isEmpty()) {
@@ -177,8 +194,8 @@ public class ModelDiscoveryService {
                     .param(Objects.requireNonNullElse(f.supportsNativeJsonSchema(), d.nativeSchema))
                     .param(Objects.requireNonNullElse(f.supportsJsonMode(), d.jsonMode))
                     .param(Objects.requireNonNullElse(f.supportsEffort(), false))
-                    .param(Objects.requireNonNullElse(f.contextWindowTokens(), d.context))
-                    .param(Objects.requireNonNullElse(f.maxOutputTokens(), d.maxOutput))
+                    .param(Objects.requireNonNullElse(f.contextWindowTokens(), defaultCtx))
+                    .param(Objects.requireNonNullElse(f.maxOutputTokens(), defaultMaxOut))
                     .param(source).param(d.note)
                     .query(Long.class).single();
             added = true;
@@ -201,7 +218,15 @@ public class ModelDiscoveryService {
         if (registry.activePricing(id).isEmpty()) {
             Optional<PriceCatalog.Entry> e = catalog.find(provider, f.id(), f.displayName());
             if (e.isPresent()) {
-                registry.addPricing(id, e.get().toPricing());
+                registry.addPricing(id, e.get().toPricing(), "CATALOG");
+                priced = true;
+            } else if (community.isPresent()) {
+                PricingSource.MappedEntry cm = community.get();
+                registry.addPricing(id, new ModelRegistryService.PricingCreate(
+                        cm.inputPricePerMtok(), cm.outputPricePerMtok(), cm.cachedInputPricePerMtok(),
+                        cm.longContextThresholdTokens(), cm.longInputPricePerMtok(), cm.longOutputPricePerMtok(),
+                        PricingSource.SOURCE_DOCS_URL, LocalDate.now(ZoneOffset.UTC),
+                        "community source (LiteLLM: " + cm.key() + ")"), "COMMUNITY");
                 priced = true;
             }
         }

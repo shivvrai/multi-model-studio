@@ -1,18 +1,19 @@
 import { useState } from "react";
-import { DollarSign, ExternalLink, Pencil, Plus, RefreshCw } from "lucide-react";
+import { AlertTriangle, DollarSign, ExternalLink, Pencil, Plus, RefreshCw, ShieldCheck } from "lucide-react";
 import { get, patch, post } from "../api";
 import { useAuth } from "../auth";
 import { Alert } from "../components/ui/alert";
 import { Badge as UiBadge, ProviderBadge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, SectionLabel } from "../components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { Input, Label } from "../components/ui/input";
 import { NativeSelect } from "../components/ui/select";
 import { TableSkeleton } from "../components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { useToast } from "../components/ui/toast";
 import { cn } from "../lib/utils";
-import type { Model, Pricing, SyncResult } from "../types";
+import type { LiteLlmImportResult, LiteLlmPreviewResult, Model, Pricing, SyncResult } from "../types";
 import { Badge, ErrorBox, NoModels, Spinner, fmtDate, fmtNum, useLoad } from "../ui";
 
 interface Provider {
@@ -35,6 +36,41 @@ const SYNC_TONE: Record<string, string> = { OK: "ok", WARNING: "warn", ERROR: "b
 
 const usd = (n: number | null | undefined) => (n === null || n === undefined ? "—" : `$${Number(n)}`);
 
+const PRICE_SOURCE_META: Record<string, { label: string; tone: "success" | "accent" | "neutral"; title: string }> = {
+  COMMUNITY: {
+    label: "community source",
+    tone: "accent",
+    title: "Imported from LiteLLM model_prices_and_context_window.json",
+  },
+  CATALOG: {
+    label: "bundled catalog",
+    tone: "neutral",
+    title: "Pre-filled from PromptLab bundled catalog",
+  },
+  ADMIN: {
+    label: "admin",
+    tone: "success",
+    title: "Entered manually by an admin (protected from automatic overwrites)",
+  },
+};
+
+function PriceSourceTag({ pricing }: { pricing: Pricing | null }) {
+  if (!pricing) {
+    return <span className="text-[11.5px] text-[var(--text-muted)]">price not set</span>;
+  }
+  const meta = PRICE_SOURCE_META[pricing.priceSource] ?? PRICE_SOURCE_META.ADMIN;
+  return (
+    <div className="space-y-0.5">
+      <UiBadge tone={meta.tone} title={meta.title}>
+        {meta.label}
+      </UiBadge>
+      {pricing.verifiedOn && (
+        <div className="font-mono text-[10.5px] text-[var(--text-muted)]">{pricing.verifiedOn}</div>
+      )}
+    </div>
+  );
+}
+
 export default function Models() {
   const { has } = useAuth();
   const toast = useToast();
@@ -43,6 +79,11 @@ export default function Models() {
   const providers = useLoad(() => get<Provider[]>("/api/providers"), []);
   const lastSync = useLoad(() => get<SyncResult | undefined>("/api/models/sync"), []);
   const [syncing, setSyncing] = useState(false);
+  const [loadingPrices, setLoadingPrices] = useState(false);
+  const [applyingPrices, setApplyingPrices] = useState(false);
+  const [pricePreview, setPricePreview] = useState<LiteLlmPreviewResult | null>(null);
+  const [overwriteAdmin, setOverwriteAdmin] = useState(false);
+  const [pricingTick, setPricingTick] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
   const [editing, setEditing] = useState<Model | "new" | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -71,6 +112,42 @@ export default function Models() {
     }
   };
 
+  const openPricePreview = async () => {
+    setLoadingPrices(true);
+    setError(null);
+    setOverwriteAdmin(false);
+    try {
+      const preview = await post<LiteLlmPreviewResult>("/api/pricing/litellm/preview", { refreshRemote: true });
+      setPricePreview(preview);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setLoadingPrices(false);
+    }
+  };
+
+  const applyPriceImport = async () => {
+    setApplyingPrices(true);
+    setError(null);
+    try {
+      const res = await post<LiteLlmImportResult>("/api/pricing/litellm/import", {
+        overwriteAdmin,
+        useRemote: pricePreview?.sourceMode !== "BUNDLED",
+      });
+      setPricePreview(null);
+      models.reload();
+      setPricingTick((t) => t + 1);
+      toast.success(
+        "Community prices imported",
+        `${res.updatedCount} updated, ${res.skippedAdminCount} admin-protected skipped`
+      );
+    } catch (e) {
+      setError(e);
+    } finally {
+      setApplyingPrices(false);
+    }
+  };
+
   const usableCount = (models.data ?? []).filter((m) => m.usable).length;
 
   return (
@@ -91,6 +168,10 @@ export default function Models() {
             <Button disabled={syncing} onClick={refresh}>
               <RefreshCw className={cn("h-3.5 w-3.5", syncing && "animate-spin")} />
               {syncing ? "Asking providers…" : "Refresh from API keys"}
+            </Button>
+            <Button variant="outline" disabled={loadingPrices} onClick={openPricePreview}>
+              <DollarSign className={cn("h-3.5 w-3.5", loadingPrices && "animate-pulse")} />
+              {loadingPrices ? "Loading LiteLLM…" : "Refresh prices"}
             </Button>
             <Button variant="outline" onClick={() => setEditing("new")}>
               <Plus className="h-3.5 w-3.5" />
@@ -238,6 +319,7 @@ export default function Models() {
                   <TableHead className="text-right">Input / MTok</TableHead>
                   <TableHead className="text-right">Output / MTok</TableHead>
                   <TableHead className="text-right">Cached input</TableHead>
+                  <TableHead>Price source</TableHead>
                   <TableHead>Long context</TableHead>
                   <TableHead>Structured output</TableHead>
                   <TableHead>Source</TableHead>
@@ -271,15 +353,18 @@ export default function Models() {
                             className="font-sans text-[11.5px] text-[var(--text-muted)]"
                             title="Runs still work; tokens are tracked and cost shows once a price is added"
                           >
-                            not set
+                            price not set
                           </span>
                         )}
                       </TableCell>
                       <TableCell className="text-right font-mono text-[12px] tabular-nums">
-                        {p ? usd(p.outputPricePerMtok) : <span className="font-sans text-[11.5px] text-[var(--text-muted)]">not set</span>}
+                        {p ? usd(p.outputPricePerMtok) : <span className="font-sans text-[11.5px] text-[var(--text-muted)]">price not set</span>}
                       </TableCell>
                       <TableCell className="text-right font-mono text-[12px] tabular-nums">
                         {usd(p?.cachedInputPricePerMtok)}
+                      </TableCell>
+                      <TableCell>
+                        <PriceSourceTag pricing={p} />
                       </TableCell>
                       <TableCell className="font-mono text-[11.5px] tabular-nums text-[var(--text-muted)]">
                         {p?.longContextThresholdTokens
@@ -342,7 +427,167 @@ export default function Models() {
         </CardContent>
       </Card>
 
-      {selected !== null && <PricingPanel modelId={selected} admin={admin} onChanged={models.reload} />}
+      {selected !== null && <PricingPanel modelId={selected} admin={admin} reloadKey={pricingTick} onChanged={models.reload} />}
+
+      <Dialog open={pricePreview !== null} onOpenChange={(open) => { if (!open && !applyingPrices) setPricePreview(null); }}>
+        <DialogContent className="max-w-4xl max-h-[85vh] overflow-hidden flex flex-col">
+          <DialogHeader>
+            <DialogTitle>LiteLLM community pricing preview</DialogTitle>
+            <DialogDescription>
+              Review current vs. imported rates and context limits from LiteLLM before saving new pricing versions.
+              Imported prices are labelled <span className="font-medium text-[var(--text)]">community source</span>.
+            </DialogDescription>
+          </DialogHeader>
+
+          {pricePreview && (
+            <div className="mt-3 flex flex-1 flex-col gap-3 overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--text-muted)]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <UiBadge tone={pricePreview.sourceMode === "REMOTE" ? "success" : "warning"}>
+                    {pricePreview.sourceMode === "REMOTE"
+                      ? "Live GitHub snapshot"
+                      : pricePreview.sourceMode === "BUNDLED_FALLBACK"
+                        ? "Bundled fallback"
+                        : "Bundled snapshot"}
+                  </UiBadge>
+                  <span>{fmtNum(pricePreview.catalogSize)} models indexed</span>
+                  <span className="font-mono">Verified {pricePreview.verifiedOn}</span>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-[12.5px] text-[var(--text)] select-none">
+                  <input
+                    type="checkbox"
+                    checked={overwriteAdmin}
+                    onChange={(e) => setOverwriteAdmin(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[var(--accent)]"
+                  />
+                  <span>Overwrite admin-entered prices</span>
+                </label>
+              </div>
+
+              {pricePreview.warning && (
+                <Alert tone="warn">
+                  <div className="flex items-center gap-2 text-[12px]">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>{pricePreview.warning}</span>
+                  </div>
+                </Alert>
+              )}
+
+              <div className="flex-1 overflow-auto rounded-[8px] border border-[var(--border)]">
+                <Table>
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead>Model</TableHead>
+                      <TableHead>Current price / limits</TableHead>
+                      <TableHead>Community source price / limits</TableHead>
+                      <TableHead>Action</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {pricePreview.items.map((item) => {
+                      const protectedAdmin = item.adminEntered && !overwriteAdmin;
+                      const willApply =
+                        item.imported !== null &&
+                        item.action !== "UNMATCHED" &&
+                        item.action !== "UNCHANGED" &&
+                        !protectedAdmin;
+                      const willOverwrite = item.adminEntered && overwriteAdmin && item.imported !== null;
+                      return (
+                        <TableRow key={item.modelId}>
+                          <TableCell>
+                            <div className="font-medium text-[var(--text)]">{item.displayName}</div>
+                            <div className="font-mono text-[11px] text-[var(--text-muted)]">{item.modelIdentifier}</div>
+                            {item.matchedKey && (
+                              <div className="font-mono text-[10.5px] text-[var(--accent)]">
+                                matched: {item.matchedKey}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell className="font-mono text-[11.5px] tabular-nums">
+                            {item.current.inputPricePerMtok !== null ? (
+                              <div className="space-y-0.5">
+                                <div>
+                                  {usd(item.current.inputPricePerMtok)} / {usd(item.current.outputPricePerMtok)} MTok
+                                </div>
+                                {item.current.priceSource && (
+                                  <div className="text-[10.5px] text-[var(--text-muted)]">
+                                    {PRICE_SOURCE_META[item.current.priceSource]?.label ?? item.current.priceSource}
+                                    {item.current.version ? ` v${item.current.version}` : ""}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="font-sans text-[var(--text-muted)]">price not set</span>
+                            )}
+                            <div className="text-[10.5px] text-[var(--text-muted)]">
+                              ctx {fmtNum(item.current.contextWindowTokens)} · out {fmtNum(item.current.maxOutputTokens)}
+                            </div>
+                          </TableCell>
+                          <TableCell className="font-mono text-[11.5px] tabular-nums">
+                            {item.imported ? (
+                              <div className="space-y-0.5">
+                                <div>
+                                  {usd(item.imported.inputPricePerMtok)} / {usd(item.imported.outputPricePerMtok)} MTok
+                                </div>
+                                {item.imported.cachedInputPricePerMtok !== null && (
+                                  <div className="text-[10.5px] text-[var(--text-muted)]">
+                                    cached {usd(item.imported.cachedInputPricePerMtok)}
+                                  </div>
+                                )}
+                                <div className="text-[10.5px] text-[var(--text-muted)]">
+                                  ctx {fmtNum(item.imported.contextWindowTokens)} · out {fmtNum(item.imported.maxOutputTokens)}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="font-sans text-[var(--text-muted)]">No LiteLLM match (price not set)</span>
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            {item.action === "UNMATCHED" ? (
+                              <UiBadge tone="muted">Unmatched</UiBadge>
+                            ) : protectedAdmin ? (
+                              <UiBadge tone="success" title="Protected because an admin set this price">
+                                <ShieldCheck className="h-3 w-3" />
+                                Admin protected
+                              </UiBadge>
+                            ) : willOverwrite ? (
+                              <UiBadge tone="warning">Overwrite (new version)</UiBadge>
+                            ) : willApply ? (
+                              <UiBadge tone="accent">
+                                {item.action === "CREATE" ? "Add community price" : "New version"}
+                              </UiBadge>
+                            ) : (
+                              <UiBadge tone="muted">Up to date</UiBadge>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button variant="outline" disabled={applyingPrices} onClick={() => setPricePreview(null)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={
+                applyingPrices ||
+                !pricePreview ||
+                pricePreview.items.every(
+                  (i) => i.action === "UNMATCHED" || i.action === "UNCHANGED" || (i.adminEntered && !overwriteAdmin)
+                )
+              }
+              onClick={applyPriceImport}
+            >
+              {applyingPrices ? "Importing…" : "Apply community prices"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -518,9 +763,19 @@ function ModelForm({
   );
 }
 
-function PricingPanel({ modelId, admin, onChanged }: { modelId: number; admin: boolean; onChanged: () => void }) {
+function PricingPanel({
+  modelId,
+  admin,
+  reloadKey,
+  onChanged,
+}: {
+  modelId: number;
+  admin: boolean;
+  reloadKey: number;
+  onChanged: () => void;
+}) {
   const toast = useToast();
-  const history = useLoad(() => get<Pricing[]>(`/api/models/${modelId}/pricing`), [modelId]);
+  const history = useLoad(() => get<Pricing[]>(`/api/models/${modelId}/pricing`), [modelId, reloadKey]);
   const blank = {
     inputPricePerMtok: "",
     outputPricePerMtok: "",
@@ -607,7 +862,12 @@ function PricingPanel({ modelId, admin, onChanged }: { modelId: number; admin: b
                         )}`
                       : "—"}
                   </TableCell>
-                  <TableCell className="text-[12px]">
+                  <TableCell className="text-[12px] space-y-1">
+                    <div>
+                      <UiBadge tone={(PRICE_SOURCE_META[p.priceSource] ?? PRICE_SOURCE_META.ADMIN).tone}>
+                        {(PRICE_SOURCE_META[p.priceSource] ?? PRICE_SOURCE_META.ADMIN).label}
+                      </UiBadge>
+                    </div>
                     {p.sourceUrl ? (
                       /^https?:\/\//i.test(p.sourceUrl) ? (
                         <a
@@ -624,9 +884,7 @@ function PricingPanel({ modelId, admin, onChanged }: { modelId: number; admin: b
                           source
                         </span>
                       )
-                    ) : (
-                      "—"
-                    )}
+                    ) : null}
                     {p.notes && <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{p.notes}</div>}
                   </TableCell>
                   <TableCell className="font-mono text-[12px] text-[var(--text-muted)]">

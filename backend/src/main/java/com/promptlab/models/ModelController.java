@@ -14,10 +14,12 @@ import java.util.Map;
 public class ModelController {
     private final ModelRegistryService service;
     private final ModelDiscoveryService discovery;
+    private final PricingSource pricingSource;
 
-    public ModelController(ModelRegistryService service, ModelDiscoveryService discovery) {
+    public ModelController(ModelRegistryService service, ModelDiscoveryService discovery, PricingSource pricingSource) {
         this.service = service;
         this.discovery = discovery;
+        this.pricingSource = pricingSource;
     }
 
     /** Usable models only (enabled and offered by the current API keys) unless includeDisabled=true. */
@@ -66,5 +68,17 @@ public class ModelController {
     public List<Map<String, Object>> setProvider(@PathVariable String code, @RequestBody Map<String, Boolean> body) {
         service.setProviderEnabled(code, Boolean.TRUE.equals(body.get("enabled")));
         return service.providers();
+    }
+
+    @PostMapping("/pricing/litellm/preview")
+    @PreAuthorize("hasRole('ADMIN')")
+    public PricingSource.PreviewResult previewLiteLlm(@RequestBody(required = false) PricingSource.PreviewRequest r) {
+        return pricingSource.preview(r == null || !Boolean.FALSE.equals(r.refreshRemote()));
+    }
+
+    @PostMapping("/pricing/litellm/import")
+    @PreAuthorize("hasRole('ADMIN')")
+    public PricingSource.ImportResult importLiteLlm(@RequestBody(required = false) PricingSource.ImportRequest r) {
+        return pricingSource.applyImport(r);
     }
 }

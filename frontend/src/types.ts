@@ -31,6 +31,54 @@ export interface Pricing {
   notes: string | null;
   active: boolean;
   createdAt: string;
+  priceSource: "ADMIN" | "CATALOG" | "COMMUNITY";
+}
+
+export interface LiteLlmPricingSnapshot {
+  inputPricePerMtok: number | null;
+  outputPricePerMtok: number | null;
+  cachedInputPricePerMtok: number | null;
+  contextWindowTokens: number | null;
+  maxOutputTokens: number | null;
+  longContextThresholdTokens: number | null;
+  longInputPricePerMtok: number | null;
+  longOutputPricePerMtok: number | null;
+  priceSource: string | null;
+  verifiedOn: string | null;
+  version: number | null;
+}
+
+export interface LiteLlmPreviewItem {
+  modelId: number;
+  providerCode: string;
+  modelIdentifier: string;
+  displayName: string;
+  action: "CREATE" | "UPDATE" | "PROTECTED_ADMIN" | "UNCHANGED" | "UNMATCHED";
+  adminEntered: boolean;
+  limitsDiffer: boolean;
+  matchedKey: string | null;
+  matchedProvider: string | null;
+  current: LiteLlmPricingSnapshot;
+  imported: LiteLlmPricingSnapshot | null;
+}
+
+export interface LiteLlmPreviewResult {
+  sourceMode: "REMOTE" | "BUNDLED" | "BUNDLED_FALLBACK";
+  sourceUrl: string;
+  warning: string | null;
+  verifiedOn: string;
+  catalogSize: number;
+  items: LiteLlmPreviewItem[];
+}
+
+export interface LiteLlmImportResult {
+  sourceMode: "REMOTE" | "BUNDLED" | "BUNDLED_FALLBACK";
+  verifiedOn: string;
+  updatedCount: number;
+  skippedAdminCount: number;
+  unchangedCount: number;
+  unmatchedCount: number;
+  items: LiteLlmPreviewItem[];
 }
 
 export interface Model {
