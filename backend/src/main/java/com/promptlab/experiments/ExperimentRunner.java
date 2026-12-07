@@ -78,7 +78,12 @@ public class ExperimentRunner {
         try {
             ProviderResult res = gateway.call(req, run.demo(), Duration.ofSeconds(timeoutSec));
             int latency = (int) ((System.nanoTime() - start) / 1_000_000);
-            usage.record(exp.userId(), run.modelId(), exp.promptId(), runId, null, res.usage());
+            try {
+                usage.record(exp.userId(), run.modelId(), exp.promptId(), runId, null, res.usage());
+            } catch (RuntimeException e) {
+                // the provider already answered (and may have billed): keep the response even if its usage row fails
+                log.error("Run {}: usage could not be recorded: {}", runId, e.toString());
+            }
             String text = res.text() == null ? "" : res.text();
             if ("TEXT".equals(exp.outputFormat()) && text.isBlank()) {
                 boolean truncated = Boolean.TRUE.equals(res.metadata() == null ? null : res.metadata().get("truncated"));
