@@ -23,13 +23,21 @@ function varsIn(...texts: string[]) {
   return out;
 }
 
+function estTokens(text: string) {
+  return text.length === 0 ? 0 : Math.max(1, Math.ceil(text.length / 4));
+}
+
 export default function Playground() {
-  const { has } = useAuth();
+  const { me, has } = useAuth();
   const { success, error: toastError } = useToast();
   const [params] = useSearchParams();
   const canAdhoc = has("ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER");
   const models = useLoad(() => get<Model[]>("/api/models"), []);
   const prompts = useLoad(() => get<Page<Prompt>>("/api/prompts", { size: 100 }), []);
+  const settings = useLoad(
+    () => (has("ADMIN") ? get<{ settings: Record<string, string> }>("/api/settings") : Promise.resolve(null)),
+    [me?.id]
+  );
 
   const [promptId, setPromptId] = useState<number | "">(params.get("prompt") ? Number(params.get("prompt")) : "");
   const [system, setSystem] = useState("");
@@ -72,16 +80,30 @@ export default function Playground() {
     return required && !(values[n] ?? "").trim() && !d?.defaultValue;
   });
 
+  const settingsMaxOut = useMemo(() => {
+    const n = Number(settings.data?.settings?.["execution.max_output_tokens"]);
+    return Number.isFinite(n) && n > 0 ? n : 4096;
+  }, [settings.data]);
+
   const estimate = useMemo(() => {
-    let text = system + template;
-    for (const n of varNames) text += values[n] ?? "";
-    const tokens = Math.ceil(text.length / 4);
+    const valMap = new Map<string, string>();
+    for (const n of varNames) {
+      const def = declared.find((d) => d.name === n)?.defaultValue ?? "";
+      valMap.set(n, values[n] || def);
+    }
+    const resolveVars = (src: string) =>
+      src.replace(VAR_RE, (full, name: string) => valMap.get(name) ?? full);
+    const tokens = estTokens(resolveVars(system)) + estTokens(resolveVars(template));
     return (models.data ?? []).filter((m) => selected.includes(m.id)).map((m) => ({
       id: m.id,
+      displayName: m.displayName,
       tokens,
+      maxOut: Math.min(m.maxOutputTokens, settingsMaxOut),
+      contextWindowTokens: m.contextWindowTokens,
       cost: m.activePricing ? (tokens * m.activePricing.inputPricePerMtok) / 1e6 : null,
     }));
-  }, [system, template, values, varNames, selected, models.data]);
+  }, [system, template, values, varNames, declared, selected, models.data, settingsMaxOut]);
+  const overLimit = estimate.filter((e) => e.tokens + e.maxOut > e.contextWindowTokens);
 
   async function run() {
     setBusy(true);
@@ -325,6 +347,16 @@ export default function Playground() {
               </div>
             )}
 
+            {overLimit.length > 0 && (
+              <Alert tone="warn">
+                Estimated input (~{overLimit[0].tokens.toLocaleString()} tokens) plus max output exceeds the configured context window for{" "}
+                <span className="font-medium">
+                  {overLimit.map((e) => `${e.displayName} (${e.contextWindowTokens.toLocaleString()} tok)`).join(", ")}
+                </span>
+                . Those runs will fail pre-flight unless you shorten the prompt or raise the limit in Model Registry.
+              </Alert>
+            )}
+
             {missing.length > 0 && (
               <Alert tone="warn">Missing values: {missing.map((m) => `{{${m}}}`).join(", ")}</Alert>
             )}
@@ -341,9 +373,11 @@ export default function Playground() {
               <span>{busy ? "Starting…" : `Run on ${selected.length} model${selected.length === 1 ? "" : "s"}`}</span>
             </Button>
 
-            <div className="text-[11.5px] text-[var(--text-muted)]">
-              Demo tip: include <code>[[demo:flaky:anthropic]]</code> in a variable to test partial failure and single-model retry.
-            </div>
+            {me?.executionMode === "DEMO" && (
+              <div className="text-[11.5px] text-[var(--text-muted)]">
+                Demo tip: include <code>[[demo:flaky:anthropic]]</code> in a variable to test partial failure and single-model retry.
+              </div>
+            )}
           </CardContent>
         </Card>
       </div>

@@ -81,8 +81,9 @@ public class ModelRegistryService {
         requireProvider(r.providerCode());
         if (r.modelIdentifier() == null || !r.modelIdentifier().trim().matches("^[A-Za-z0-9._:/@+-]{2,120}$"))
             throw ApiException.badRequest("modelIdentifier is required (letters, digits, . _ : / @ + -)");
-        if (r.contextWindowTokens() != null && r.contextWindowTokens() <= 0 || r.maxOutputTokens() != null && r.maxOutputTokens() <= 0)
-            throw ApiException.badRequest("Token limits must be positive");
+        int ctx = Optional.ofNullable(r.contextWindowTokens()).orElse(128000);
+        int maxOut = Optional.ofNullable(r.maxOutputTokens()).orElse(4096);
+        validateTokenLimits(ctx, maxOut);
         boolean exists = jdbc.sql("SELECT count(*) FROM models WHERE provider_code = ? AND model_identifier = ?")
                 .param(r.providerCode()).param(r.modelIdentifier().trim()).query(Long.class).single() > 0;
         if (exists) throw ApiException.conflict("Model " + r.modelIdentifier().trim() + " is already registered for " + r.providerCode());
@@ -93,8 +94,8 @@ public class ModelRegistryService {
                 .param(r.providerCode()).param(r.modelIdentifier().trim())
                 .param(Optional.ofNullable(r.displayName()).filter(s -> !s.isBlank()).orElse(r.modelIdentifier()))
                 .param(Boolean.TRUE.equals(r.supportsNativeJsonSchema())).param(Boolean.TRUE.equals(r.supportsJsonMode()))
-                .param(Optional.ofNullable(r.contextWindowTokens()).orElse(128000))
-                .param(Optional.ofNullable(r.maxOutputTokens()).orElse(4096))
+                .param(ctx)
+                .param(maxOut)
                 .param(r.enabled() == null || r.enabled()).param(r.notes()).param(Boolean.TRUE.equals(r.supportsEffort()))
                 .query(Long.class).single();
         return get(id);
@@ -102,9 +103,10 @@ public class ModelRegistryService {
 
     @Transactional
     public ModelInfo update(long id, ModelUpsert r) {
-        get(id);
-        if (r.contextWindowTokens() != null && r.contextWindowTokens() <= 0 || r.maxOutputTokens() != null && r.maxOutputTokens() <= 0)
-            throw ApiException.badRequest("Token limits must be positive");
+        ModelInfo existing = get(id);
+        int ctx = r.contextWindowTokens() != null ? r.contextWindowTokens() : existing.contextWindowTokens();
+        int maxOut = r.maxOutputTokens() != null ? r.maxOutputTokens() : existing.maxOutputTokens();
+        validateTokenLimits(ctx, maxOut);
         jdbc.sql("""
                 UPDATE models SET display_name = COALESCE(?, display_name),
                   supports_native_json_schema = COALESCE(?, supports_native_json_schema),
@@ -117,6 +119,15 @@ public class ModelRegistryService {
                 .param(r.contextWindowTokens()).param(r.maxOutputTokens()).param(r.enabled()).param(r.notes()).param(r.supportsEffort()).param(id)
                 .update();
         return get(id);
+    }
+
+    private static void validateTokenLimits(int contextWindow, int maxOutput) {
+        if (contextWindow <= 0 || maxOutput <= 0) {
+            throw ApiException.badRequest("Token limits must be positive");
+        }
+        if (maxOutput > contextWindow) {
+            throw ApiException.badRequest("Max output tokens cannot exceed context window tokens");
+        }
     }
 
     public record PricingCreate(BigDecimal inputPricePerMtok, BigDecimal outputPricePerMtok, BigDecimal cachedInputPricePerMtok,

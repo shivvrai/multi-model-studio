@@ -66,9 +66,17 @@ public class ExperimentRunner {
             log.info("Run {} skipped because model {} is not usable: {}", runId, run.modelId(), e.getMessage());
             return;
         }
-        repo.markRunning(runId);
         int timeoutSec = settings.getInt(workspaceId, "execution.timeout_seconds", 60);
         int maxOut = Math.min(model.maxOutputTokens(), settings.getInt(workspaceId, "execution.max_output_tokens", 4096));
+        int approxInputTokens = TokenUsage.estimateTokens(exp.systemSnapshot()) + TokenUsage.estimateTokens(exp.resolvedPrompt());
+        String ctxError = TokenUsage.contextWindowError(model, approxInputTokens, maxOut);
+        if (ctxError != null) {
+            repo.markFailed(runId, "FAILED", "CONTEXT_WINDOW_EXCEEDED", ctxError, 0, Map.of());
+            log.info("Run {} ({}/{}) failed pre-flight: {} + {} tokens > context window {}",
+                    runId, model.providerCode(), model.modelIdentifier(), approxInputTokens, maxOut, model.contextWindowTokens());
+            return;
+        }
+        repo.markRunning(runId);
         ProviderRequest req = new ProviderRequest(model.providerCode(), model.modelIdentifier(), exp.systemSnapshot(),
                 List.of(ChatMessage.user(exp.resolvedPrompt())), exp.outputFormat(), exp.outputSchema(), maxOut,
                 model.supportsNativeJsonSchema(), model.supportsJsonMode(), run.attempt(),

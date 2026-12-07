@@ -45,7 +45,7 @@ class ExperimentRunnerRobustnessTest {
                 "PENDING", true, null, null, null, null, null, null, null, false, null, null, null, null, null, null)));
         when(repo.find(3L)).thenReturn(Optional.of(new ExperimentRepository.ExperimentRow(3L, 9L, "u", null, null, null, null, "t",
                 "", "hi", "hi", null, "TEXT", null, "DEMO", null)));
-        when(models.requireUsable(1L)).thenReturn(new ModelInfo(1L, "openai", "m", "M", false, false, false, 1000, 1000, true, true,
+        when(models.requireUsable(1L)).thenReturn(new ModelInfo(1L, "openai", "m", "M", false, false, false, 8192, 1000, true, true,
                 "MANUAL", null, null, null));
         when(gateway.call(any(), anyBoolean(), any())).thenReturn(
                 new ProviderResult("answer", new TokenUsage(1, 1, 0, 0, UsageSource.DEMO), "TEXT", Map.of(), true));
@@ -55,5 +55,25 @@ class ExperimentRunnerRobustnessTest {
 
         verify(repo).markSucceeded(eq(7L), eq("answer"), anyInt(), any(), any(), any(), anyBoolean(), any(), any(), any());
         verify(repo, never()).markFailedIfUnfinished(anyLong(), anyString(), anyString());
+    }
+
+    @Test
+    void oversizedPromptFailsPreFlightWithoutCallingProvider() {
+        ExperimentRepository repo = mock(ExperimentRepository.class);
+        ModelRegistryService models = mock(ModelRegistryService.class);
+        ProviderGateway gateway = mock(ProviderGateway.class);
+        SettingsService settings = mock(SettingsService.class);
+        when(settings.getInt(anyLong(), anyString(), anyInt())).thenAnswer(i -> i.getArgument(2));
+        when(repo.run(8L)).thenReturn(Optional.of(new ExperimentRepository.RunRow(8L, 4L, 1L, "openai", "m", "M", 1, null, false,
+                "PENDING", false, null, null, null, null, null, null, null, false, null, null, null, null, null, null)));
+        when(repo.find(4L)).thenReturn(Optional.of(new ExperimentRepository.ExperimentRow(4L, 9L, "u", null, null, null, null, "t",
+                "", "x", "x".repeat(4_000), null, "TEXT", null, "LIVE", null)));
+        when(models.requireUsable(1L)).thenReturn(new ModelInfo(1L, "openai", "m", "M", false, false, false, 2000, 1500, true, true,
+                "MANUAL", null, null, null));
+
+        new ExperimentRunner(repo, gateway, models, mock(JsonValidationService.class), mock(UsageService.class), settings).execute(8L, 1L);
+
+        verify(gateway, never()).call(any(), anyBoolean(), any());
+        verify(repo).markFailed(eq(8L), eq("FAILED"), eq("CONTEXT_WINDOW_EXCEEDED"), contains("context window"), eq(0), eq(Map.of()));
     }
 }

@@ -66,9 +66,9 @@ public class ChatService {
         String mode = settings.executionMode(u.workspaceId());
         boolean demo = mode.equals("DEMO");
         int maxOut = Math.min(model.maxOutputTokens(), settings.getInt(u.workspaceId(), "execution.max_output_tokens", 4096));
-        if (ctx.summary().approxTokens() + maxOut > model.contextWindowTokens()) {
-            long failedId = threads.insertAssistantMessage(threadId, "", "FAILED",
-                    "Assembled context (~" + ctx.summary().approxTokens() + " tokens) exceeds " + model.modelIdentifier() + "'s context window",
+        String ctxError = TokenUsage.contextWindowError(model, ctx.summary().approxTokens(), maxOut);
+        if (ctxError != null) {
+            long failedId = threads.insertAssistantMessage(threadId, "", "FAILED", ctxError,
                     model.id(), model.providerCode(), model.modelIdentifier(), demo, "APP", null, 0, ctx.summary());
             return new TurnResult(threads.message(userMsgId), threads.message(failedId), ctx.summary(), null, cmd);
         }

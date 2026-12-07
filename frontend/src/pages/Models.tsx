@@ -373,6 +373,15 @@ function ModelForm({
   const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
 
   const save = async () => {
+    if (!Number.isFinite(f.contextWindowTokens) || f.contextWindowTokens <= 0 || !Number.isFinite(f.maxOutputTokens) || f.maxOutputTokens <= 0) {
+      setError(new Error("Context window and max output tokens must be positive numbers."));
+      return;
+    }
+    if (f.maxOutputTokens > f.contextWindowTokens) {
+      setError(new Error("Max output tokens cannot exceed context window tokens."));
+      return;
+    }
+    setError(null);
     setBusy(true);
     try {
       const m = model ? await patch<Model>(`/api/models/${model.id}`, f) : await post<Model>("/api/models", f);
@@ -430,7 +439,8 @@ function ModelForm({
             <Input
               mono
               type="number"
-              value={f.contextWindowTokens}
+              min={1}
+              value={f.contextWindowTokens || ""}
               onChange={(e) => set("contextWindowTokens", Number(e.target.value))}
             />
           </div>
@@ -439,7 +449,8 @@ function ModelForm({
             <Input
               mono
               type="number"
-              value={f.maxOutputTokens}
+              min={1}
+              value={f.maxOutputTokens || ""}
               onChange={(e) => set("maxOutputTokens", Number(e.target.value))}
             />
           </div>

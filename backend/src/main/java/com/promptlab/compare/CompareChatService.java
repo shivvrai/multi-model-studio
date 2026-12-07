@@ -403,6 +403,13 @@ public class CompareChatService {
         int maxOut = Math.min(model.maxOutputTokens(), settings.getInt(u.workspaceId(), "execution.max_output_tokens", 4096));
         String system = systemPrompt(s.systemPrompt(), java.time.LocalDate.now(ZoneOffset.UTC));
         List<ChatMessage> history = history(t, modelId, model, maxOut, system);
+        int approxInputTokens = TokenUsage.estimateTokens(system, history);
+        String ctxError = TokenUsage.contextWindowError(model, approxInputTokens, maxOut);
+        if (ctxError != null) {
+            fail(r.id(), "CONTEXT_WINDOW_EXCEEDED: " + ctxError, 0, demo);
+            touch(t.sessionId());
+            return toReply(reply(turnId, modelId), new HashMap<>());
+        }
         ProviderRequest req = new ProviderRequest(model.providerCode(), model.modelIdentifier(), system, history, "TEXT", null, maxOut,
                 model.supportsNativeJsonSchema(), model.supportsJsonMode(), r.attempt());
         int timeout = settings.getInt(u.workspaceId(), "execution.timeout_seconds", 60);

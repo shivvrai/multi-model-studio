@@ -146,7 +146,7 @@ public class ContextAssembler {
         int chars = system.length() + messages.stream().mapToInt(m -> m.content().length()).sum();
         if (trimmed) notes.add("Context trimmed to stay within the " + lim.charBudget() + "-character budget");
         ContextPackage.Summary s = new ContextPackage.Summary(histItems.size(), relItems.size(), memRefs.size(), !summary.isEmpty(),
-                !relItems.isEmpty(), chars, TokenUsage.estimateTokens(system) + messages.stream().mapToInt(m -> TokenUsage.estimateTokens(m.content())).sum(),
+                !relItems.isEmpty(), chars, TokenUsage.estimateTokens(system, messages),
                 lim.charBudget(), trimmed, dupes, notes);
         return new ContextPackage(system, messages, s, histItems, relItems, memRefs, summary.isEmpty() ? null : summary);
     }

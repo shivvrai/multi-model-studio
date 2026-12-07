@@ -100,4 +100,51 @@ class DemoModeIT extends TestSupport {
         assertThat(liveStats.path("byModel")).isEmpty();
         assertThat(liveStats.path("failedRuns").asInt()).isZero();
     }
+
+    @Test
+    void tokenLimitsAreValidatedAndEnforcedAcrossPlaygroundAndCompare() throws Exception {
+        setMode("DEMO");
+        // Max output tokens cannot exceed context window on create or update
+        doPost("admin", "/api/models", Map.of(
+                "providerCode", "openai",
+                "modelIdentifier", "bad-limit-model",
+                "contextWindowTokens", 2048,
+                "maxOutputTokens", 4096), 400);
+
+        long smallId = doPost("admin", "/api/models", Map.of(
+                "providerCode", "openai",
+                "modelIdentifier", "small-ctx-model",
+                "contextWindowTokens", 2000,
+                "maxOutputTokens", 1000), 201).path("id").asLong();
+
+        doPatch("admin", "/api/models/" + smallId, Map.of("maxOutputTokens", 2500), 400);
+
+        long bigId = modelId("gpt-6-luna");
+        String largePrompt = "word ".repeat(2000); // ~10,000 chars (~2,500 tokens > 2,000 context window)
+
+        // Playground: small model fails pre-flight with CONTEXT_WINDOW_EXCEEDED while large model still succeeds
+        JsonNode exp = doPost("creator", "/api/experiments?wait=true", Map.of(
+                "userTemplate", largePrompt,
+                "modelIds", List.of(smallId, bigId)), 202);
+        JsonNode smallRun = null, bigRun = null;
+        for (JsonNode r : exp.path("runs")) {
+            if (r.path("modelId").asLong() == smallId) smallRun = r;
+            if (r.path("modelId").asLong() == bigId) bigRun = r;
+        }
+        assertThat(smallRun).isNotNull();
+        assertThat(smallRun.path("status").asText()).isEqualTo("FAILED");
+        assertThat(smallRun.path("errorType").asText()).isEqualTo("CONTEXT_WINDOW_EXCEEDED");
+        assertThat(bigRun).isNotNull();
+        assertThat(bigRun.path("status").asText()).isEqualTo("SUCCEEDED");
+
+        // Compare Chat: small model fails pre-flight while large model answers cleanly
+        long sid = doPost("creator", "/api/compare-chats",
+                Map.of("title", "Context cap compare", "modelIds", List.of(smallId, bigId)), 201).path("id").asLong();
+        long tid = doPost("creator", "/api/compare-chats/" + sid + "/turns", Map.of("question", largePrompt), 201).path("id").asLong();
+        JsonNode smallReply = doPost("creator", "/api/compare-chats/turns/" + tid + "/answers/" + smallId + "?retry=false", null, 200);
+        JsonNode bigReply = doPost("creator", "/api/compare-chats/turns/" + tid + "/answers/" + bigId + "?retry=false", null, 200);
+        assertThat(smallReply.path("status").asText()).isEqualTo("FAILED");
+        assertThat(smallReply.path("errorMessage").asText()).startsWith("CONTEXT_WINDOW_EXCEEDED:");
+        assertThat(bigReply.path("status").asText()).isEqualTo("COMPLETE");
+    }
 }
