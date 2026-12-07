@@ -106,6 +106,10 @@ public class ExperimentService {
                     default -> "You may only execute APPROVED prompts";
                 });
             }
+            // approval covers the current version only: users who cannot edit the prompt (consumers) may not run older versions
+            if (r.versionNumber() != null && !p.canEdit() && p.currentVersion() != null
+                    && r.versionNumber() != p.currentVersion().versionNumber())
+                throw ApiException.forbidden("Only the current approved version of this prompt can be executed");
             PromptService.Version v = r.versionNumber() == null ? p.currentVersion() : prompts.versionOf(u, p.id(), r.versionNumber());
             promptId = p.id();
             versionId = v.id();
