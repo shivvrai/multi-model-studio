@@ -2,8 +2,10 @@ package com.promptlab.it;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.promptlab.TestSupport;
+import com.promptlab.evals.EvalService;
 import com.promptlab.seed.DemoDataSeeder;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -14,6 +16,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** LLM evals end to end in DEMO mode: suites, cases, graded runs, the LLM judge's usage, history/analytics split and roles. */
 class EvalIT extends TestSupport {
+
+    @Autowired EvalService evalService;
 
     long prompt() throws Exception {
         return doPost("creator", "/api/prompts", Map.of("name", "Payslip extraction", "userTemplate", "Extract the payslip:\n{{doc}}",
@@ -217,5 +221,14 @@ class EvalIT extends TestSupport {
         long suiteId = suite(draftPid);
         doPost("creator", "/api/evals/suites/" + suiteId + "/runs",
                 Map.of("modelIds", Arrays.asList((Long) null)), 400);
+    }
+
+    @Test
+    void awaitCompleteDeadlineUsesConfiguredTimeoutTimesTwo() {
+        long wsId = jdbc.sql("SELECT id FROM workspaces LIMIT 1").query(Long.class).single();
+        setSetting("execution.timeout_seconds", "120");
+        assertThat(evalService.awaitTimeoutSeconds(wsId)).isEqualTo(240L);
+        setSetting("execution.timeout_seconds", "5");
+        assertThat(evalService.awaitTimeoutSeconds(wsId)).isEqualTo(10L);
     }
 }

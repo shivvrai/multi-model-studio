@@ -461,8 +461,12 @@ public class EvalService {
         CompletableFuture.allOf(grading.toArray(CompletableFuture[]::new)).join();
     }
 
+    public long awaitTimeoutSeconds(long workspaceId) {
+        return Math.max(1L, settings.getInt(workspaceId, "execution.timeout_seconds", 60)) * 2L;
+    }
+
     private ExperimentService.ExperimentView awaitComplete(AuthUser u, ExperimentService.ExperimentView ev) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(awaitTimeoutSeconds(u.workspaceId()));
         while (!ev.complete() && System.nanoTime() < deadline) {
             try {
                 Thread.sleep(250);
