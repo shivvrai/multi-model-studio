@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
+  AlertTriangle,
   Archive,
   ArchiveRestore,
   BarChart3,
@@ -582,10 +583,18 @@ function Session({
               {session.archived && <Badge value="ARCHIVED" />}
               {session.ownerName && <UiBadge tone="muted">{session.ownerName}</UiBadge>}
               {judgeModel ? (
-                <UiBadge tone="accent">
-                  <Scale className="h-3 w-3" />
-                  Judge: {judgeModel.displayName}
-                </UiBadge>
+                <>
+                  <UiBadge tone="accent">
+                    <Scale className="h-3 w-3" />
+                    Judge: {judgeModel.displayName}
+                  </UiBadge>
+                  {session.selfJudged && (
+                    <UiBadge tone="warning" title="The judge model is also answering in this comparison, which may bias scores.">
+                      <AlertTriangle className="h-3 w-3" />
+                      Self-judged
+                    </UiBadge>
+                  )}
+                </>
               ) : (
                 <UiBadge tone="muted">No judge</UiBadge>
               )}
@@ -1203,6 +1212,12 @@ function Session({
                     <div key={t.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-[12.5px]">
                       <div className="min-w-0 flex-1">
                         <span className="font-mono font-semibold text-[var(--text)]">Q{idx + 1}</span>{" "}
+                        {t.selfJudged && (
+                          <UiBadge tone="warning" className="mr-1.5 align-middle" title="The judge evaluated its own answer on this turn">
+                            <AlertTriangle className="h-3 w-3" />
+                            Self-judged
+                          </UiBadge>
+                        )}
                         {t.judgeStatus === "DONE" && (
                           <span className="text-[var(--text)]">
                             {judgeBest ? (
@@ -1464,9 +1479,17 @@ function Scoreboard({ sessionId, tick }: { sessionId: number | null; tick?: numb
 
       {/* Table */}
       <Card>
-        <CardHeader>
-          <SectionLabel>Model breakdown</SectionLabel>
-          <CardTitle>Leaderboard</CardTitle>
+        <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+          <div>
+            <SectionLabel>Model breakdown</SectionLabel>
+            <CardTitle>Leaderboard</CardTitle>
+          </div>
+          {st.selfJudged && (
+            <UiBadge tone="warning" title="At least one contestant model also acted as the LLM judge on its own answers.">
+              <AlertTriangle className="h-3 w-3" />
+              Self-judged
+            </UiBadge>
+          )}
         </CardHeader>
         <CardContent className="p-0">
           {st.models.length === 0 ? (
@@ -1499,6 +1522,12 @@ function Scoreboard({ sessionId, tick }: { sessionId: number | null; tick?: numb
                       <div className="flex flex-wrap items-center gap-1.5">
                         <ProviderBadge providerCode={m.providerCode} />
                         <span className="font-medium text-[var(--text)]">{m.displayName}</span>
+                        {m.selfJudged && (
+                          <UiBadge tone="warning" title="This model judged at least one turn where it also answered">
+                            <AlertTriangle className="h-3 w-3" />
+                            Self-judged
+                          </UiBadge>
+                        )}
                       </div>
                       <div className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)]">
                         {m.modelIdentifier}

@@ -287,6 +287,7 @@ export interface EvalRunSummary {
   modelIds: number[];
   judgeModelId: number | null;
   judgeModelName: string | null;
+  selfJudged: boolean;
   caseCount: number;
   resultsDone: number;
   resultsExpected: number;
@@ -323,6 +324,7 @@ export interface ModelScore {
   totalTokens: number;
   totalCost: number;
   failedCalls: number;
+  selfJudged: boolean;
 }
 
 export interface EvalCell {
@@ -370,6 +372,7 @@ export interface CompareSession {
   systemPrompt: string;
   modelIds: number[];
   judgeModelId: number | null;
+  selfJudged: boolean;
   archived: boolean;
   turnCount: number;
   goldenCount: number;
@@ -410,6 +413,7 @@ export interface CompareTurn {
   goldenUpdatedAt: string | null;
   judgeStatus: "NONE" | "DONE" | "FAILED";
   judgeModelId: number | null;
+  selfJudged: boolean;
   judgeBestModelId: number | null;
   judgeSummary: string | null;
   judgeError: string | null;
@@ -444,6 +448,7 @@ export interface CompareModelStats {
   thumbsUp: number;
   thumbsDown: number;
   avgAnswerChars: number | null;
+  selfJudged: boolean;
 }
 
 export interface CompareStats {
@@ -457,6 +462,7 @@ export interface CompareStats {
   judgeCalls: number;
   judgeTokens: number;
   judgeCost: number;
+  selfJudged: boolean;
   models: CompareModelStats[];
 }
 

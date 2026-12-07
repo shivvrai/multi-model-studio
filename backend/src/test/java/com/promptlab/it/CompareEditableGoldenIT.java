@@ -170,4 +170,28 @@ class CompareEditableGoldenIT extends TestSupport {
         assertThat(exported.path("cases")).hasSize(1);
         assertThat(exported.path("cases").get(0).path("name").asText()).isEqualTo("Admin own Q?");
     }
+
+    @Test
+    void selfJudgedComparisonAndScoreboardAreFlagged() throws Exception {
+        long m1 = modelId("gpt-6-luna");
+        long m2 = modelId("claude-haiku-5-5");
+
+        JsonNode session = doPost("creator", "/api/compare-chats",
+                Map.of("title", "Self judge check", "modelIds", List.of(m1, m2), "judgeModelId", m1), 201);
+        assertThat(session.path("selfJudged").asBoolean()).isTrue();
+        long sid = session.path("id").asLong();
+
+        long turnId = doPost("creator", "/api/compare-chats/" + sid + "/turns", Map.of("question", "2+2?"), 201)
+                .path("id").asLong();
+        doPost("creator", "/api/compare-chats/turns/" + turnId + "/answers/" + m1 + "?retry=false", null, 200);
+        doPost("creator", "/api/compare-chats/turns/" + turnId + "/answers/" + m2 + "?retry=false", null, 200);
+        JsonNode judged = doPost("creator", "/api/compare-chats/turns/" + turnId + "/judge", Map.of(), 200);
+        assertThat(judged.path("selfJudged").asBoolean()).isTrue();
+
+        JsonNode stats = doGet("creator", "/api/compare-chats/stats?sessionId=" + sid, 200);
+        assertThat(stats.path("selfJudged").asBoolean()).isTrue();
+        for (JsonNode m : stats.path("models")) {
+            assertThat(m.path("selfJudged").asBoolean()).isEqualTo(m.path("modelId").asLong() == m1);
+        }
+    }
 }

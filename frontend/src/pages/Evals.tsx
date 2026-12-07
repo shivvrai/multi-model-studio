@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   ChevronDown,
@@ -512,7 +513,13 @@ function SuiteView({ suiteId }: { suiteId: number }) {
                           {r.modelIds.length}
                         </TableCell>
                         <TableCell className="text-[12px] text-[var(--text-muted)]">
-                          {r.judgeModelName ?? "None"}
+                          <span>{r.judgeModelName ?? "None"}</span>
+                          {r.selfJudged && (
+                            <UiBadge tone="warning" className="ml-1.5" title="Judge model is also an evaluated model">
+                              <AlertTriangle className="h-3 w-3" />
+                              Self-judged
+                            </UiBadge>
+                          )}
                         </TableCell>
                         <TableCell>
                           <PassRate value={r.passRate} />
@@ -960,6 +967,12 @@ function RunView({ runId }: { runId: number }) {
           </h2>
           <Badge value={run.status} />
           <Badge value={run.executionMode} />
+          {run.selfJudged && (
+            <UiBadge tone="warning" title="The judge model is also one of the evaluated models in this run">
+              <AlertTriangle className="h-3 w-3" />
+              Self-judged
+            </UiBadge>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-[var(--text-muted)]">
           <span>
@@ -991,9 +1004,17 @@ function RunView({ runId }: { runId: number }) {
       )}
 
       <Card>
-        <CardHeader>
-          <SectionLabel>Summary</SectionLabel>
-          <CardTitle>Leaderboard</CardTitle>
+        <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+          <div>
+            <SectionLabel>Summary</SectionLabel>
+            <CardTitle>Leaderboard</CardTitle>
+          </div>
+          {run.selfJudged && (
+            <UiBadge tone="warning" title="The judge model also evaluated its own answers in this run, which may bias judge scores.">
+              <AlertTriangle className="h-3 w-3" />
+              Self-judged
+            </UiBadge>
+          )}
         </CardHeader>
         <CardContent className="space-y-3 p-0 pb-4">
           <Table>
@@ -1021,6 +1042,12 @@ function RunView({ runId }: { runId: number }) {
                     <div className="flex flex-wrap items-center gap-1.5">
                       <ProviderBadge providerCode={m.providerCode} />
                       <span className="font-medium text-[var(--text)]">{m.displayName}</span>
+                      {m.selfJudged && (
+                        <UiBadge tone="warning" title="This model also acted as the LLM judge for its own outputs">
+                          <AlertTriangle className="h-3 w-3" />
+                          Self-judged
+                        </UiBadge>
+                      )}
                     </div>
                     <div className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)]">
                       {m.modelIdentifier}

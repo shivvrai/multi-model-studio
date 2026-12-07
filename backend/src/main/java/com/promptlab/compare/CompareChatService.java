@@ -86,7 +86,7 @@ public class CompareChatService {
     // ------------------------------------------------------------------ API shapes
 
     public record Session(long id, long ownerId, String ownerName, String title, String systemPrompt, List<Long> modelIds,
-                          Long judgeModelId, boolean archived, long turnCount, long goldenCount,
+                          Long judgeModelId, boolean selfJudged, boolean archived, long turnCount, long goldenCount,
                           OffsetDateTime createdAt, OffsetDateTime updatedAt) {}
 
     public record Reply(long id, long turnId, long modelId, String providerCode, String modelIdentifier, String modelDisplayName,
@@ -96,18 +96,18 @@ public class CompareChatService {
 
     public record Turn(long id, long sessionId, String question, boolean isManual, Long bestModelId, String goldenSource,
                        String goldenAnswer, OffsetDateTime goldenUpdatedAt, String judgeStatus, Long judgeModelId,
-                       Long judgeBestModelId, String judgeSummary, String judgeError, Map<String, Object> judgeUsage,
-                       OffsetDateTime createdAt, List<Reply> replies) {}
+                       boolean selfJudged, Long judgeBestModelId, String judgeSummary, String judgeError,
+                       Map<String, Object> judgeUsage, OffsetDateTime createdAt, List<Reply> replies) {}
 
     public record SessionDetail(Session session, List<ModelInfo> models, ModelInfo judgeModel, List<Turn> turns) {}
 
     public record ModelStats(long modelId, String providerCode, String modelIdentifier, String displayName, long answers,
                              long failed, Double avgLatencyMs, long inputTokens, long outputTokens, long totalTokens,
                              BigDecimal cost, Double avgJudgeScore, long judged, long judgeWins, long userBestPicks,
-                             long thumbsUp, long thumbsDown, Double avgAnswerChars) {}
+                             long thumbsUp, long thumbsDown, Double avgAnswerChars, boolean selfJudged) {}
 
     public record Stats(long sessions, long turns, long judgedTurns, long goldenTurns, long agreementTurns, Double judgeUserAgreement,
-                        long judgeCalls, long judgeTokens, BigDecimal judgeCost, List<ModelStats> models) {}
+                        long judgeCalls, long judgeTokens, BigDecimal judgeCost, boolean selfJudged, List<ModelStats> models) {}
 
     public record GoldenItem(long turnId, long sessionId, String sessionTitle, List<String> earlierQuestions, String question,
                              Long bestModelId, String bestModelName, String goldenSource, boolean edited,
@@ -135,11 +135,16 @@ public class CompareChatService {
         return out;
     }
 
-    private static final RowMapper<Session> SESSION = (rs, i) -> new Session(rs.getLong("id"), rs.getLong("owner_id"),
-            rs.getString("owner_name"), rs.getString("title"), rs.getString("system_prompt"), ids(rs.getString("model_ids")),
-            (Long) rs.getObject("judge_model_id"), rs.getBoolean("archived"), rs.getLong("turn_count"),
-            rs.getLong("golden_count"), rs.getObject("created_at", OffsetDateTime.class),
-            rs.getObject("updated_at", OffsetDateTime.class));
+    private static final RowMapper<Session> SESSION = (rs, i) -> {
+        List<Long> mids = ids(rs.getString("model_ids"));
+        Long jid = (Long) rs.getObject("judge_model_id");
+        boolean selfJudged = jid != null && mids.contains(jid);
+        return new Session(rs.getLong("id"), rs.getLong("owner_id"),
+                rs.getString("owner_name"), rs.getString("title"), rs.getString("system_prompt"), mids,
+                jid, selfJudged, rs.getBoolean("archived"), rs.getLong("turn_count"),
+                rs.getLong("golden_count"), rs.getObject("created_at", OffsetDateTime.class),
+                rs.getObject("updated_at", OffsetDateTime.class));
+    };
 
     private record ReplyRow(long id, long turnId, long modelId, String status, String content, String originalContent,
                             boolean edited, OffsetDateTime editedAt, String errorMessage, Integer latencyMs,
@@ -256,8 +261,9 @@ public class CompareChatService {
     private Turn toTurn(TurnRow t, List<ReplyRow> rs, Map<Long, ModelInfo> cache) {
         List<Reply> out = new ArrayList<>();
         for (ReplyRow r : rs) out.add(toReply(r, cache));
+        boolean selfJudged = t.judgeModelId() != null && rs.stream().anyMatch(r -> r.modelId() == t.judgeModelId());
         return new Turn(t.id(), t.sessionId(), t.question(), t.isManual(), t.bestModelId(), t.goldenSource(), t.goldenAnswer(),
-                t.goldenUpdatedAt(), t.judgeStatus(), t.judgeModelId(), t.judgeBestModelId(), t.judgeSummary(), t.judgeError(),
+                t.goldenUpdatedAt(), t.judgeStatus(), t.judgeModelId(), selfJudged, t.judgeBestModelId(), t.judgeSummary(), t.judgeError(),
                 t.judgeStatus().equals("NONE") ? null : judgeUsage(t.id()), t.createdAt(), out);
     }
 
@@ -700,7 +706,8 @@ public class CompareChatService {
                        count(*) FILTER (WHERE t.best_model_id = r.model_id) AS user_best,
                        count(*) FILTER (WHERE r.user_rating = 1) AS thumbs_up,
                        count(*) FILTER (WHERE r.user_rating = -1) AS thumbs_down,
-                       avg(length(r.content)) FILTER (WHERE r.status = 'COMPLETE') AS avg_chars
+                       avg(length(r.content)) FILTER (WHERE r.status = 'COMPLETE') AS avg_chars,
+                       count(*) FILTER (WHERE t.judge_model_id = r.model_id AND t.judge_status = 'DONE') > 0 AS self_judged
                 FROM arena_replies r JOIN arena_turns t ON t.id = r.turn_id JOIN arena_sessions s ON s.id = t.session_id
                 WHERE""" + scope + " GROUP BY r.model_id").params(p).query().listOfRows();
         Map<Long, Map<String, Object>> usageByModel = new HashMap<>();
@@ -721,7 +728,7 @@ public class CompareChatService {
                     dbl(row, "avg_latency"), num(us, "input_tokens"), num(us, "output_tokens"), num(us, "total_tokens"),
                     us.get("cost") == null ? BigDecimal.ZERO : new BigDecimal(us.get("cost").toString()),
                     dbl(row, "avg_judge"), num(row, "judged"), num(row, "judge_wins"), num(row, "user_best"),
-                    num(row, "thumbs_up"), num(row, "thumbs_down"), dbl(row, "avg_chars")));
+                    num(row, "thumbs_up"), num(row, "thumbs_down"), dbl(row, "avg_chars"), Boolean.TRUE.equals(row.get("self_judged"))));
         }
         // rank: what the user picked first (human preference), then the judge's view, then reliability and cost
         ms.sort((a, b) -> {
@@ -749,9 +756,10 @@ public class CompareChatService {
                 JOIN arena_turns t ON t.id = ur.judge_arena_turn_id JOIN arena_sessions s ON s.id = t.session_id
                 WHERE""" + scope).params(p).query().singleRow();
         long both = num(totals, "both_rated");
+        boolean anySelfJudged = ms.stream().anyMatch(ModelStats::selfJudged);
         return new Stats(num(totals, "sessions"), num(totals, "turns"), num(totals, "judged"), num(totals, "golden"), both,
                 both == 0 ? null : num(totals, "agree") / (double) both, num(judge, "calls"), num(judge, "tokens"),
-                new BigDecimal(judge.get("cost").toString()), ms);
+                new BigDecimal(judge.get("cost").toString()), anySelfJudged, ms);
     }
 
     private static OffsetDateTime toTime(Object v) {

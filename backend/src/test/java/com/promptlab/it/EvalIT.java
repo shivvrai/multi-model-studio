@@ -231,4 +231,19 @@ class EvalIT extends TestSupport {
         setSetting("execution.timeout_seconds", "5");
         assertThat(evalService.awaitTimeoutSeconds(wsId)).isEqualTo(10L);
     }
+
+    @Test
+    void selfJudgedRunIsAllowedAndFlaggedOnLeaderboard() throws Exception {
+        setMode("DEMO");
+        long m1 = modelId("gpt-6-luna");
+        long m2 = modelId("claude-haiku-5-5");
+        long suiteId = suite(prompt());
+        JsonNode run = doPost("writer", "/api/evals/suites/" + suiteId + "/runs?wait=true",
+                Map.of("modelIds", List.of(m1, m2), "judgeModelId", m1), 202);
+        assertThat(run.path("run").path("status").asText()).isEqualTo("COMPLETED");
+        assertThat(run.path("run").path("selfJudged").asBoolean()).isTrue();
+        for (JsonNode m : run.path("leaderboard")) {
+            assertThat(m.path("selfJudged").asBoolean()).isEqualTo(m.path("modelId").asLong() == m1);
+        }
+    }
 }

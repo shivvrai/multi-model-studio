@@ -114,13 +114,13 @@ public class EvalService {
                               boolean hasSchema, boolean canManage, boolean canRun, List<TestCase> cases, List<RunSummary> runs) {}
 
     public record RunSummary(long id, long suiteId, String status, String executionMode, int promptVersionNumber, long userId, String userName,
-                             List<Long> modelIds, Long judgeModelId, String judgeModelName, int caseCount, long resultsDone,
+                             List<Long> modelIds, Long judgeModelId, String judgeModelName, boolean selfJudged, int caseCount, long resultsDone,
                              long resultsExpected, Double passRate, String errorMessage, OffsetDateTime createdAt,
                              OffsetDateTime completedAt) {}
 
     public record ModelScore(int rank, long modelId, String providerCode, String modelIdentifier, String displayName, long cases,
                              long passed, Double passRate, Double avgScore, Double avgJudgeScore, Double avgLatencyMs,
-                             long totalTokens, BigDecimal totalCost, long failedCalls) {}
+                             long totalTokens, BigDecimal totalCost, long failedCalls, boolean selfJudged) {}
 
     public record Cell(long modelId, boolean passed, double score, JsonNode checks, Double judgeScore, String judgeReason,
                        Long runId, String runStatus, String output, Integer latencyMs, BigDecimal cost, Long experimentId) {}
@@ -573,9 +573,11 @@ public class EvalService {
         } catch (Exception e) {
             ids = List.of();
         }
+        Long judgeModelId = (Long) rs.getObject(9);
+        boolean selfJudged = judgeModelId != null && ids.contains(judgeModelId);
         BigDecimal pass = rs.getBigDecimal(14);
         return new RunSummary(rs.getLong(1), rs.getLong(2), rs.getString(3), rs.getString(4), rs.getInt(5), rs.getLong(8),
-                rs.getString(6), ids, (Long) rs.getObject(9), rs.getString(10), rs.getInt(11), rs.getLong(12), rs.getLong(13),
+                rs.getString(6), ids, judgeModelId, rs.getString(10), selfJudged, rs.getInt(11), rs.getLong(12), rs.getLong(13),
                 pass == null ? null : round(pass.doubleValue(), 4), rs.getString(15), rs.getObject(16, OffsetDateTime.class),
                 rs.getObject(17, OffsetDateTime.class));
     }
@@ -623,8 +625,9 @@ public class EvalService {
             ModelInfo m = models.get(mid);
             Agg a = agg.getOrDefault(mid, new Agg(0, 0, null, null, null, 0, BigDecimal.ZERO, 0));
             Double passRate = a.cases() == 0 ? null : round((double) a.passed() / a.cases(), 4);
+            boolean selfJudged = run.judgeModelId() != null && run.judgeModelId().longValue() == mid;
             board.add(new ModelScore(0, mid, m.providerCode(), m.modelIdentifier(), m.displayName(), a.cases(), a.passed(), passRate,
-                    a.avgScore(), a.avgJudge(), a.avgLatency(), a.tokens(), a.cost(), a.failed()));
+                    a.avgScore(), a.avgJudge(), a.avgLatency(), a.tokens(), a.cost(), a.failed(), selfJudged));
         }
         Comparator<ModelScore> order = Comparator
                 .comparing((ModelScore m) -> m.passRate() == null ? -1 : m.passRate(), Comparator.reverseOrder())
@@ -637,7 +640,7 @@ public class EvalService {
             ModelScore m = board.get(i);
             ranked.add(new ModelScore(m.cases() == 0 ? 0 : i + 1, m.modelId(), m.providerCode(), m.modelIdentifier(), m.displayName(),
                     m.cases(), m.passed(), m.passRate(), m.avgScore(), m.avgJudgeScore(), m.avgLatencyMs(), m.totalTokens(),
-                    m.totalCost(), m.failedCalls()));
+                    m.totalCost(), m.failedCalls(), m.selfJudged()));
         }
 
         // case x model grid
