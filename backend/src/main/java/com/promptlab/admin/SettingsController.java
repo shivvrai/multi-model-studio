@@ -22,12 +22,12 @@ public class SettingsController {
         this.props = props;
     }
 
-    /** Readable by every user (the UI needs the mode and context budget); secrets are reported only as booleans. */
+    /** Readable by every user for execution mode and key status; internal settings are admin-only. */
     @GetMapping
     public Map<String, Object> get() {
         AuthUser u = CurrentUser.get();
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("settings", settings.all(u.workspaceId()));
+        out.put("settings", u.isAdmin() ? settings.all(u.workspaceId()) : Map.of());
         out.put("executionMode", settings.executionMode(u.workspaceId()));
         out.put("configuredMode", settings.configuredMode(u.workspaceId()));
         out.put("providerCredentials", Map.of("openai", props.hasOpenAiKey(), "anthropic", props.hasAnthropicKey()));

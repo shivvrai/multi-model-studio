@@ -25,7 +25,11 @@ class MemoryScopeIT extends TestSupport {
         long userMem = mem("creator", "USER", "creator prefers INR lakhs formatting", null, null);
         long threadMem = mem("creator", "THREAD", "thread-only note about lakhs", null, t);
         long projMem = mem("creator", "PROJECT", "project uses lakhs in reports", projectId(), null);
-        long wsMem = mem("creator", "WORKSPACE", "workspace glossary: lakhs = 100,000", null, null);
+        long wsMem = mem("admin", "WORKSPACE", "workspace glossary: lakhs = 100,000", null, null);
+        // non-admins cannot create WORKSPACE memories
+        doPost("creator", "/api/memories", Map.of("scope", "WORKSPACE", "category", "NOTE", "content", "x"), 403);
+        doPost("writer", "/api/memories", Map.of("scope", "WORKSPACE", "category", "NOTE", "content", "x"), 403);
+        doPost("consumer", "/api/memories", Map.of("scope", "WORKSPACE", "category", "NOTE", "content", "x"), 403);
 
         assertThat(doGet("creator", "/api/memories?q=lakhs", 200).path("total").asInt()).isEqualTo(4);
         // another project member: project + workspace only
@@ -39,14 +43,17 @@ class MemoryScopeIT extends TestSupport {
         jdbc.sql("DELETE FROM project_members WHERE user_id = (SELECT id FROM users WHERE username='consumer')").update();
         assertThat(doGet("consumer", "/api/memories?q=lakhs", 200).path("items").findValuesAsText("id")).containsExactly(String.valueOf(wsMem));
         doPost("consumer", "/api/memories", Map.of("scope", "PROJECT", "category", "NOTE", "content", "x", "projectId", projectId()), 403);
-        doPost("consumer", "/api/memories", Map.of("scope", "WORKSPACE", "category", "NOTE", "content", "x"), 403);
         doPost("consumer", "/api/memories", Map.of("scope", "THREAD", "category", "NOTE", "content", "x", "threadId", t), 404);
         // threads are private
         doGet("writer", "/api/threads/" + t, 404);
-        // editing is owner-only (admins may manage project/workspace memories)
+        // editing is owner-only (or admin for project), while WORKSPACE memories are admin-only even for edit/delete
         doPatch("writer", "/api/memories/" + projMem, Map.of("content", "hijack"), 403);
         doPatch("admin", "/api/memories/" + projMem, Map.of("pinned", true), 200);
+        doPatch("creator", "/api/memories/" + wsMem, Map.of("content", "creator edit"), 403);
+        doDelete("creator", "/api/memories/" + wsMem, 403);
         doDelete("writer", "/api/memories/" + wsMem, 403);
+        doPatch("admin", "/api/memories/" + wsMem, Map.of("pinned", true), 200);
+        doDelete("admin", "/api/memories/" + wsMem, 204);
     }
 
     @Test

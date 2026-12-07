@@ -69,7 +69,9 @@ class DemoModeIT extends TestSupport {
     void settingsExposeKeyPresenceButNeverKeys() throws Exception {
         JsonNode s = doGet("consumer", "/api/settings", 200);
         assertThat(s.path("providerCredentials").path("openai").asBoolean()).isFalse();
+        assertThat(s.path("settings")).isEmpty();
         assertThat(s.toString()).doesNotContain("sk-");
+        assertThat(doGet("admin", "/api/settings", 200).path("settings").has("chat.system_instructions")).isTrue();
         doPut("consumer", "/api/settings", Map.of("execution.mode", "LIVE"), 403);
         assertThat(doPut("admin", "/api/settings", Map.of("execution.mode", "live"), 200).path("executionMode").asText()).isEqualTo("LIVE");
         doPut("admin", "/api/settings", Map.of("execution.mode", "SOMETIMES"), 400);

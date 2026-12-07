@@ -14,7 +14,7 @@ import java.util.*;
 /**
  * Durable memories, stored separately from chat history. Access rules:
  * USER = owner only; THREAD = owner of the thread only; PROJECT = project members (and admins);
- * WORKSPACE = everyone in the workspace. Admins can manage PROJECT/WORKSPACE memories but never read
+ * WORKSPACE = readable by everyone in the workspace, created/edited/deleted by ADMIN only. Admins never read
  * another user's USER or THREAD memories.
  */
 @Service
@@ -53,7 +53,9 @@ public class MemoryService {
         return (rs, i) -> {
             Scope scope = Scope.valueOf(rs.getString("scope"));
             long owner = rs.getLong("owner_id");
-            boolean canEdit = owner == u.id() || (u.isAdmin() && (scope == Scope.PROJECT || scope == Scope.WORKSPACE));
+            boolean canEdit = scope == Scope.WORKSPACE
+                    ? u.isAdmin()
+                    : owner == u.id() || (u.isAdmin() && scope == Scope.PROJECT);
             Object rank = rs.getObject("rank");
             return new Memory(rs.getLong("id"), scope, Category.valueOf(rs.getString("category")), rs.getString("content"),
                     rs.getBoolean("pinned"), rs.getBoolean("active"), Source.valueOf(rs.getString("source")),
@@ -148,8 +150,8 @@ public class MemoryService {
                 tid = threadId;
             }
             case WORKSPACE -> {
-                if (!u.hasAny(com.promptlab.auth.Role.ADMIN, com.promptlab.auth.Role.PROMPT_CREATOR))
-                    throw ApiException.forbidden("Only admins and prompt creators can save WORKSPACE memories");
+                if (!u.isAdmin())
+                    throw ApiException.forbidden("Only admins can save WORKSPACE memories");
             }
             default -> { }
         }
@@ -185,7 +187,11 @@ public class MemoryService {
 
     private Memory requireEditable(AuthUser u, long id) {
         Memory m = get(u, id);
-        if (!m.canEdit()) throw ApiException.forbidden("Only the memory's owner (or an admin, for project/workspace memories) can change it");
+        if (!m.canEdit()) {
+            throw ApiException.forbidden(m.scope() == Scope.WORKSPACE
+                    ? "Only admins can edit or delete WORKSPACE memories"
+                    : "Only the memory's owner (or an admin, for project memories) can change it");
+        }
         return m;
     }
 

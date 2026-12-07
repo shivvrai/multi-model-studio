@@ -652,6 +652,8 @@ function MessageView({ m, onMemory }: { m: Message; onMemory: () => void }) {
 }
 
 function SaveAsMemory({ m, onDone, onCancel }: { m: Message; onDone: () => void; onCancel: () => void }) {
+  const { has } = useAuth();
+  const allowedScopes = has("ADMIN") ? SCOPES : SCOPES.filter((s) => s !== "WORKSPACE");
   const [scope, setScope] = useState<Scope>("PROJECT");
   const [category, setCategory] = useState<Category>("DECISION");
   const [content, setContent] = useState(m.content.slice(0, 4000));
@@ -664,7 +666,7 @@ function SaveAsMemory({ m, onDone, onCancel }: { m: Message; onDone: () => void;
       <div className="flex flex-wrap items-center gap-2">
         <div className="w-32">
           <NativeSelect className="h-8" value={scope} onChange={(e) => setScope(e.target.value as Scope)}>
-            {SCOPES.map((s) => (
+            {allowedScopes.map((s) => (
               <option key={s}>{s}</option>
             ))}
           </NativeSelect>
@@ -982,6 +984,8 @@ function MemoryItem({ m, onChanged }: { m: Memory; onChanged: () => void }) {
 }
 
 function NewMemory({ threadId, projects, onDone }: { threadId: number | null; projects: Project[]; onDone: () => void }) {
+  const { has } = useAuth();
+  const allowedScopes = has("ADMIN") ? SCOPES : SCOPES.filter((s) => s !== "WORKSPACE");
   const [scope, setScope] = useState<Scope>("USER");
   const [category, setCategory] = useState<Category>("NOTE");
   const [content, setContent] = useState("");
@@ -1000,7 +1004,7 @@ function NewMemory({ threadId, projects, onDone }: { threadId: number | null; pr
       />
       <div className="grid grid-cols-2 gap-2">
         <NativeSelect value={scope} onChange={(e) => setScope(e.target.value as Scope)}>
-          {SCOPES.map((s) => (
+          {allowedScopes.map((s) => (
             <option key={s}>{s}</option>
           ))}
         </NativeSelect>
