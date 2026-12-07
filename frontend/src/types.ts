@@ -350,7 +350,7 @@ export interface EvalRunDetail {
   promptId: number;
   promptName: string;
   leaderboard: ModelScore[];
-  cases: { caseId: number; name: string; variableValues: Record<string, string>; expectedOutput: string | null; results: EvalCell[] }[];
+  cases: { caseId: number; name: string; variableValues: Record<string, string>; expectedOutput: string | null; checks?: EvalCheck[]; results: EvalCell[] }[];
   judgeUsage: { calls: number; totalTokens: number; totalCost: number };
 }
 

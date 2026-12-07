@@ -247,4 +247,39 @@ class EvalIT extends TestSupport {
             assertThat(m.path("selfJudged").asBoolean()).isEqualTo(m.path("modelId").asLong() == m1);
         }
     }
+
+    @Test
+    void editingCaseAfterRunDoesNotAlterPastRunSnapshot() throws Exception {
+        setMode("DEMO");
+        long pid = prompt();
+        long suiteId = suite(pid);
+        JsonNode run = doPost("writer", "/api/evals/suites/" + suiteId + "/runs?wait=true", runBody(false), 202);
+        long runId = run.path("run").path("id").asLong();
+
+        JsonNode suiteDetail = doGet("creator", "/api/evals/suites/" + suiteId, 200);
+        JsonNode firstCase = suiteDetail.path("cases").get(0);
+        long caseId = firstCase.path("id").asLong();
+        String originalName = firstCase.path("name").asText();
+        String originalExpected = firstCase.path("expectedOutput").asText();
+        String originalDoc = firstCase.path("variableValues").path("doc").asText();
+
+        // Edit the live test case completely after run completion
+        doPut("creator", "/api/evals/cases/" + caseId, Map.of(
+                "name", "Edited Later",
+                "variableValues", Map.of("doc", "Changed doc text"),
+                "expectedOutput", "{\"employee_name\": \"Changed Person\"}",
+                "checks", List.of(Map.of("type", "contains", "value", "Changed"))
+        ), 200);
+
+        JsonNode past = doGet("analyst", "/api/evals/runs/" + runId, 200);
+        JsonNode snapCase = null;
+        for (JsonNode c : past.path("cases")) {
+            if (c.path("caseId").asLong() == caseId) snapCase = c;
+        }
+        assertThat(snapCase).isNotNull();
+        assertThat(snapCase.path("name").asText()).isEqualTo(originalName);
+        assertThat(snapCase.path("expectedOutput").asText()).isEqualTo(originalExpected);
+        assertThat(snapCase.path("variableValues").path("doc").asText()).isEqualTo(originalDoc);
+        assertThat(snapCase.path("checks")).hasSize(4);
+    }
 }

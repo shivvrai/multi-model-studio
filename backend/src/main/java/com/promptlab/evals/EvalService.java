@@ -126,7 +126,8 @@ public class EvalService {
     public record Cell(long modelId, boolean passed, double score, JsonNode checks, Double judgeScore, String judgeReason,
                        Long runId, String runStatus, String output, Integer latencyMs, BigDecimal cost, Long experimentId) {}
 
-    public record CaseRow(long caseId, String name, Map<String, String> variableValues, String expectedOutput, List<Cell> results) {}
+    public record CaseRow(long caseId, String name, Map<String, String> variableValues, String expectedOutput, JsonNode checks,
+                          List<Cell> results) {}
 
     public record JudgeUsage(long calls, long totalTokens, BigDecimal totalCost) {}
 
@@ -308,16 +309,19 @@ public class EvalService {
                 .orElseThrow(() -> ApiException.notFound("Test case"));
     }
 
-    private static TestCase toCase(java.sql.ResultSet rs) throws java.sql.SQLException {
-        Map<String, String> values;
+    private static Map<String, String> parseVars(String raw) {
+        if (raw == null || raw.isBlank()) return new LinkedHashMap<>();
         try {
-            values = Jsons.MAPPER.readValue(rs.getString("variable_values"), new TypeReference<LinkedHashMap<String, String>>() {});
+            return Jsons.MAPPER.readValue(raw, new TypeReference<LinkedHashMap<String, String>>() {});
         } catch (Exception e) {
-            values = new LinkedHashMap<>();
+            return new LinkedHashMap<>();
         }
-        return new TestCase(rs.getLong("id"), rs.getLong("suite_id"), rs.getString("name"), values, rs.getString("expected_output"),
-                Jsons.read(rs.getString("checks")), rs.getInt("position"), rs.getObject("created_at", OffsetDateTime.class),
-                rs.getObject("updated_at", OffsetDateTime.class));
+    }
+
+    private static TestCase toCase(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return new TestCase(rs.getLong("id"), rs.getLong("suite_id"), rs.getString("name"), parseVars(rs.getString("variable_values")),
+                rs.getString("expected_output"), Jsons.read(rs.getString("checks")), rs.getInt("position"),
+                rs.getObject("created_at", OffsetDateTime.class), rs.getObject("updated_at", OffsetDateTime.class));
     }
 
     private long insertCase(long suiteId, CaseRequest c, int position) {
@@ -456,7 +460,7 @@ public class EvalService {
         } catch (RuntimeException e) {
             String why = e instanceof ApiException ? e.getMessage() : "Unexpected error: " + e;
             EvalGrader.Grade g = EvalGrader.grade(c.checks(), new EvalGrader.Outcome(false, why, null, null, null, null, null), null);
-            for (Long mid : modelIds) insertResult(runId, c.id(), mid, null, g);
+            for (Long mid : modelIds) insertResult(runId, c, mid, null, g);
             return;
         }
         final ExperimentService.ExperimentView exp = ev;
@@ -500,7 +504,7 @@ public class EvalService {
             g = new EvalGrader.Grade(false, 0, List.of(new EvalGrader.CheckResult("grader", "Grading", EvalGrader.Status.ERROR,
                     "Grading failed: " + e.getMessage())), null, null);
         }
-        insertResult(runId, c.id(), r.modelId(), r.id(), g);
+        insertResult(runId, c, r.modelId(), r.id(), g);
     }
 
     /** One LLM-as-judge call. Its tokens and cost are recorded against the eval run. */
@@ -545,14 +549,17 @@ public class EvalService {
         return s.replace(boundary, "[boundary]").replaceAll("<\\s*/", "&lt;/");
     }
 
-    private void insertResult(long runId, long caseId, long modelId, Long executionRunId, EvalGrader.Grade g) {
+    private void insertResult(long runId, TestCase c, long modelId, Long executionRunId, EvalGrader.Grade g) {
         jdbc.sql("""
-                INSERT INTO eval_results (eval_run_id, case_id, model_id, execution_run_id, passed, score, check_results, judge_score, judge_reason)
-                VALUES (?,?,?,?,?,?,?::jsonb,?,?)
+                INSERT INTO eval_results (eval_run_id, case_id, model_id, execution_run_id, passed, score, check_results, judge_score, judge_reason,
+                                          case_name, variable_values, expected_output, checks, case_position)
+                VALUES (?,?,?,?,?,?,?::jsonb,?,?,?,?::jsonb,?,?::jsonb,?)
                 ON CONFLICT (eval_run_id, case_id, model_id) DO NOTHING""")
-                .param(runId).param(caseId).param(modelId).param(executionRunId).param(g.passed())
+                .param(runId).param(c.id()).param(modelId).param(executionRunId).param(g.passed())
                 .param(BigDecimal.valueOf(g.score()).setScale(4, RoundingMode.HALF_UP)).param(Jsons.write(EvalGrader.toJson(g.checks())))
-                .param(g.judgeScore()).param(g.judgeReason()).update();
+                .param(g.judgeScore()).param(g.judgeReason())
+                .param(c.name()).param(Jsons.write(c.variableValues() == null ? Map.of() : c.variableValues()))
+                .param(c.expectedOutput()).param(Jsons.write(checksOrEmpty(c.checks()))).param(c.position()).update();
     }
 
     // ------------------------------------------------------------------ run queries
@@ -645,28 +652,47 @@ public class EvalService {
                     m.totalCost(), m.failedCalls(), m.selfJudged()));
         }
 
-        // case x model grid
+        // case x model grid (preferring run-time snapshots stored on eval_results so later case edits don't mutate history)
+        record CaseSnapshot(long caseId, String name, Map<String, String> variableValues, String expectedOutput,
+                            JsonNode checks, int position) {}
         Map<Long, List<Cell>> cells = new LinkedHashMap<>();
+        Map<Long, CaseSnapshot> snapshots = new LinkedHashMap<>();
         jdbc.sql("""
                 SELECT x.case_id, x.model_id, x.passed, x.score, x.check_results::text, x.judge_score, x.judge_reason,
-                       x.execution_run_id, er.status, er.response_text, er.error_message, er.latency_ms, cr.total_cost, er.experiment_id
+                       x.execution_run_id, er.status, er.response_text, er.error_message, er.latency_ms, cr.total_cost, er.experiment_id,
+                       x.case_name, x.variable_values::text, x.expected_output, x.checks::text, x.case_position
                 FROM eval_results x
                 LEFT JOIN execution_runs er ON er.id = x.execution_run_id
                 LEFT JOIN usage_records ur ON ur.execution_run_id = er.id
                 LEFT JOIN cost_records cr ON cr.usage_record_id = ur.id
-                WHERE x.eval_run_id = ? ORDER BY x.case_id, x.model_id""")
+                WHERE x.eval_run_id = ? ORDER BY COALESCE(x.case_position, 0), x.case_id, x.model_id""")
                 .param(runId).query(rs -> {
+                    long cid = rs.getLong(1);
                     String out = rs.getString(10) != null ? truncate(rs.getString(10), OUTPUT_CHARS_IN_RESULTS) : rs.getString(11);
-                    cells.computeIfAbsent(rs.getLong(1), k -> new ArrayList<>()).add(new Cell(rs.getLong(2), rs.getBoolean(3),
+                    cells.computeIfAbsent(cid, k -> new ArrayList<>()).add(new Cell(rs.getLong(2), rs.getBoolean(3),
                             rs.getBigDecimal(4).doubleValue(), Jsons.read(rs.getString(5)), dbl(rs.getBigDecimal(6), 2), rs.getString(7),
                             (Long) rs.getObject(8), rs.getString(9), out, (Integer) rs.getObject(12), rs.getBigDecimal(13),
                             (Long) rs.getObject(14)));
+                    String snapName = rs.getString(15);
+                    if (snapName != null && !snapshots.containsKey(cid)) {
+                        snapshots.put(cid, new CaseSnapshot(cid, snapName, parseVars(rs.getString(16)),
+                                rs.getString(17), Jsons.read(rs.getString(18)),
+                                rs.getObject(19) == null ? 0 : rs.getInt(19)));
+                    }
                 });
         List<CaseRow> rows = new ArrayList<>();
         boolean running = run.status().equals("RUNNING");
+        Set<Long> seen = new HashSet<>();
+        for (CaseSnapshot snap : snapshots.values()) {
+            seen.add(snap.caseId());
+            rows.add(new CaseRow(snap.caseId(), snap.name(), snap.variableValues(), snap.expectedOutput(),
+                    snap.checks(), cells.getOrDefault(snap.caseId(), List.of())));
+        }
         for (TestCase c : casesForRun(h.suiteId(), runId)) {
+            if (seen.contains(c.id())) continue;
             if (!cells.containsKey(c.id()) && !running) continue;
-            rows.add(new CaseRow(c.id(), c.name(), c.variableValues(), c.expectedOutput(), cells.getOrDefault(c.id(), List.of())));
+            rows.add(new CaseRow(c.id(), c.name(), c.variableValues(), c.expectedOutput(), c.checks(),
+                    cells.getOrDefault(c.id(), List.of())));
         }
 
         JudgeUsage ju = jdbc.sql("""
