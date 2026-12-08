@@ -508,20 +508,24 @@ public class PromptService {
     private Map<String, String> activeProfileValues(long userId) {
         if (jdbc == null) return Map.of();
         Map<String, String> map = new LinkedHashMap<>();
-        jdbc.sql("SELECT field_key, value::text AS val FROM finance_facts WHERE user_id = ? AND status = 'ACTIVE'")
+        jdbc.sql("""
+                SELECT key, type, text, value::text AS val
+                FROM user_memories
+                WHERE user_id = ? AND status = 'ACTIVE' AND clarity = 'CLEAR'""")
                 .param(userId)
                 .query((rs, rowNum) -> {
-                    String key = rs.getString("field_key");
-                    JsonNode node = Jsons.read(rs.getString("val"));
-                    String amt = node.hasNonNull("amount") ? node.get("amount").decimalValue().toPlainString() : null;
-                    String txt = node.hasNonNull("text") ? node.get("text").asText() : null;
-                    String period = node.hasNonNull("period") ? node.get("period").asText() : "NONE";
-                    String cur = node.hasNonNull("currency") ? node.get("currency").asText() : null;
-                    com.promptlab.finance.FinanceModels.FactValue fv =
-                            new com.promptlab.finance.FinanceModels.FactValue(
-                                    amt == null ? null : new java.math.BigDecimal(amt), cur, period, txt);
-                    String formatted = com.promptlab.finance.FinanceParser.formatValue(fv);
-                    if (!formatted.isBlank()) map.put(key, formatted);
+                    String key = rs.getString("key");
+                    String type = rs.getString("type");
+                    String rawText = rs.getString("text");
+                    var mv = com.promptlab.memory.MemoryService.parseMemoryValueJson(rs.getString("val"));
+                    if ("FINANCE".equalsIgnoreCase(type) || mv.amount() != null) {
+                        String formatted = com.promptlab.finance.FinanceParser.formatValue(mv.toFactValue());
+                        if (!formatted.isBlank()) map.put(key, formatted);
+                    } else if (mv.text() != null && !mv.text().isBlank()) {
+                        map.put(key, mv.text());
+                    } else if (rawText != null && !rawText.isBlank()) {
+                        map.put(key, rawText);
+                    }
                     return null;
                 }).list();
         return map;

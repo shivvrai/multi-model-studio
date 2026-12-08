@@ -87,7 +87,9 @@ public class DemoAdapter implements ModelAdapter {
         boolean conciseJson = r.wantsJson() && r.system() != null && r.system().contains("Keep string values concise.");
         if (r.wantsJson()) {
             mode = r.schema() != null && r.supportsNativeJsonSchema() ? "NATIVE_SCHEMA" : (r.supportsJsonMode() ? "JSON_MODE" : "PROMPT_ONLY");
-            JsonNode out = r.schema() != null ? fromSchema(r.schema(), all, seed, 0, conciseJson) : defaultJson(r, last, conciseJson);
+            JsonNode out = isAskJsonRequest(r)
+                    ? buildAskJson(r, msgs, last, seed)
+                    : (r.schema() != null ? fromSchema(r.schema(), all, seed, 0, conciseJson) : defaultJson(r, last, conciseJson));
             text = Jsons.write(out);
         } else {
             text = chatText(r, msgs, last);
@@ -141,8 +143,8 @@ public class DemoAdapter implements ModelAdapter {
 
     private static String chatText(ProviderRequest r, List<ChatMessage> msgs, String last) {
         String sys = r.system() == null ? "" : r.system();
-        if (sys.contains("## User finance profile (ACTIVE facts)")) {
-            return groundedFinanceChatText(r, sys, last);
+        if (sys.contains("## Assistant & memory rules") || sys.contains("## User finance profile (ACTIVE facts)")) {
+            return groundedAskChatText(r, msgs, sys, last);
         }
         boolean isBrief = sys.contains("at most about 120 words") || (!r.wantsJson() && r.maxOutputTokens() <= 600);
         boolean isDetailed = sys.contains("thorough, step-by-step");
@@ -177,23 +179,82 @@ public class DemoAdapter implements ModelAdapter {
         return sb.toString();
     }
 
-    private static String groundedFinanceChatText(ProviderRequest r, String sys, String last) {
-        record FactLine(String refId, String label, String fieldKey, String valAndOrigin, boolean vague) {}
+    private static boolean isAskJsonRequest(ProviderRequest r) {
+        if (r.schema() == null) return false;
+        String sys = r.system() == null ? "" : r.system();
+        boolean askCtx = sys.contains("## Assistant & memory rules") || sys.contains("## User finance profile (ACTIVE facts)");
+        JsonNode props = r.schema().path("properties");
+        return askCtx && props.has("answer") && props.has("used_memories");
+    }
+
+    private static JsonNode buildAskJson(ProviderRequest r, List<ChatMessage> msgs, String last, long seed) {
+        String sys = r.system() == null ? "" : r.system();
+        String fullAnswer = groundedAskChatText(r, msgs, sys, last);
+        String clarifyQ = extractClarifyQuestion(sys);
+        String answerBody = fullAnswer;
+        if (clarifyQ != null && !clarifyQ.isBlank() && fullAnswer.endsWith(clarifyQ)) {
+            answerBody = fullAnswer.substring(0, fullAnswer.length() - clarifyQ.length()).trim();
+        }
+        ObjectNode out = Jsons.MAPPER.createObjectNode();
+        out.put("answer", answerBody);
+        ArrayNode pts = out.putArray("key_points");
+        for (String line : answerBody.split("\n")) {
+            String t = line.replaceFirst("^[-•*]\\s*", "").trim();
+            if (!t.isEmpty() && pts.size() < 4) pts.add(truncate(t, 160));
+        }
+        if (pts.isEmpty()) pts.add(truncate(answerBody, 160));
+        out.put("confidence", 0.90 + (Math.floorMod(seed, 9) / 100.0));
+        ArrayNode used = out.putArray("used_memories");
+        Matcher tagM = Pattern.compile("\\[(M|F|C)(\\d+)]").matcher(fullAnswer);
+        Set<String> seen = new LinkedHashSet<>();
+        while (tagM.find()) seen.add(tagM.group(1) + tagM.group(2));
+        seen.forEach(used::add);
+        if (r.schema().path("properties").has("follow_up_question") && clarifyQ != null && !clarifyQ.isBlank()) {
+            out.put("follow_up_question", clarifyQ);
+        }
+        // Populate any extra schema properties cleanly if a custom prompt schema also exists
+        Iterator<Map.Entry<String, JsonNode>> fields = r.schema().path("properties").fields();
+        while (fields.hasNext()) {
+            var e = fields.next();
+            if (!out.has(e.getKey())) {
+                out.set(e.getKey(), fromSchema(e.getValue(), sys + "\n" + last, seed + e.getKey().hashCode(), 1, false));
+            }
+        }
+        return out;
+    }
+
+    private static String extractClarifyQuestion(String sys) {
+        for (String line : sys.split("\n")) {
+            String t = line.trim();
+            if (t.startsWith("- End your response with this single short clarifying question:")) {
+                return t.substring("- End your response with this single short clarifying question:".length()).trim();
+            }
+            if (t.startsWith("- Include this clarifying question in the `follow_up_question` JSON field:")) {
+                return t.substring("- Include this clarifying question in the `follow_up_question` JSON field:".length()).trim();
+            }
+        }
+        return null;
+    }
+
+    private static String groundedAskChatText(ProviderRequest r, List<ChatMessage> msgs, String sys, String last) {
+        record MemLine(String refId, String type, String key, String label, String valAndOrigin, boolean vague) {}
         record CalcLine(String refId, String label, String rest) {}
         record FieldAlias(String key, String label, List<String> terms) {}
 
-        List<FactLine> facts = new ArrayList<>();
+        List<MemLine> memories = new ArrayList<>();
         List<CalcLine> calcs = new ArrayList<>();
         List<FieldAlias> catalogueAliases = new ArrayList<>();
-        String clarifyQuestion = null;
+        String clarifyQuestion = extractClarifyQuestion(sys);
         boolean inVagueSection = false;
         boolean inCatalogueSection = false;
-        Pattern factPat = Pattern.compile("^- \\[(F\\d+)]\\s+(.+?)\\s+\\(([^)]+)\\):\\s+(.+)$");
+        Pattern memPat = Pattern.compile("^- \\[(M\\d+)]\\s+\\(([^/]+)/([^)]+)\\)\\s+(.+?):\\s+(.+)$");
+        Pattern legacyFactPat = Pattern.compile("^- \\[(F\\d+)]\\s+(.+?)\\s+\\(([^)]+)\\):\\s+(.+)$");
         Pattern calcPat = Pattern.compile("^- \\[(C\\d+)]\\s+([^:]+):\\s+(.+)$");
         Pattern catPat = Pattern.compile("^- ([a-z][a-z0-9_.]{0,79}):\\s+(.+?)(?:\\s*\\|\\s*(.+))?$");
+
         for (String line : sys.split("\n")) {
             String trimmed = line.trim();
-            if (trimmed.startsWith("## Unconfirmed / vague")) {
+            if (trimmed.startsWith("## Unconfirmed")) {
                 inVagueSection = true;
                 inCatalogueSection = false;
                 continue;
@@ -206,10 +267,6 @@ public class DemoAdapter implements ModelAdapter {
             if (trimmed.startsWith("## ")) {
                 inVagueSection = false;
                 inCatalogueSection = false;
-                continue;
-            }
-            if (trimmed.startsWith("- End your response with this single short clarifying question:")) {
-                clarifyQuestion = trimmed.substring("- End your response with this single short clarifying question:".length()).trim();
                 continue;
             }
             if (inCatalogueSection) {
@@ -230,9 +287,14 @@ public class DemoAdapter implements ModelAdapter {
                 }
                 continue;
             }
-            Matcher fm = factPat.matcher(trimmed);
+            Matcher mm = memPat.matcher(trimmed);
+            if (mm.matches()) {
+                memories.add(new MemLine(mm.group(1), mm.group(2), mm.group(3), mm.group(4).trim(), mm.group(5).trim(), inVagueSection));
+                continue;
+            }
+            Matcher fm = legacyFactPat.matcher(trimmed);
             if (fm.matches()) {
-                facts.add(new FactLine(fm.group(1), fm.group(2), fm.group(3), fm.group(4), inVagueSection));
+                memories.add(new MemLine(fm.group(1), "FINANCE", fm.group(3), fm.group(2).trim(), fm.group(4).trim(), inVagueSection));
                 continue;
             }
             Matcher cm = calcPat.matcher(trimmed);
@@ -242,95 +304,119 @@ public class DemoAdapter implements ModelAdapter {
         }
 
         String q = last == null ? "" : last.toLowerCase(Locale.ROOT);
-        boolean brief = sys.contains("at most about 120 words") || r.maxOutputTokens() <= 600;
+        boolean brief = sys.contains("at most about 120 words") || r.maxOutputTokens() <= 600
+                || memories.stream().anyMatch(m -> !m.vague() && "preferred_answer_style".equals(m.key())
+                        && m.valAndOrigin().toLowerCase(Locale.ROOT).matches(".*\\b(short|brief|concise)\\b.*"));
         boolean detailed = sys.contains("thorough, step-by-step");
+        List<MemLine> clear = memories.stream().filter(m -> !m.vague()).toList();
+        boolean isFinance = !catalogueAliases.isEmpty() || !calcs.isEmpty()
+                || sys.toLowerCase(Locale.ROOT).contains("finance")
+                || q.matches(".*\\b(salary|net pay|gross|bonus|tds|pf|hra|rent|emi|income|deductions)\\b.*");
 
-        List<FactLine> clearFacts = facts.stream().filter(f -> !f.vague()).toList();
         String body = null;
-
-        // 1. Check total / yearly / annual / deduction summary queries (uses CLEAR facts / BigDecimal calcs only)
-        if (q.matches(".*\\b(yearly income|annual income|total income|how much do i earn|all my income)\\b.*")) {
-            Optional<CalcLine> inc = calcs.stream().filter(c -> c.label().toLowerCase(Locale.ROOT).contains("total annual income")).findFirst();
-            if (inc.isPresent()) {
-                CalcLine c = inc.get();
-                body = brief
-                        ? "Total annual income: " + c.rest() + " [" + c.refId() + "]."
-                        : "Based on your saved profile facts, here is the step-by-step annual income calculation [" + c.refId() + "]:\n\n"
-                          + "- Formula & result: " + c.rest() + " [" + c.refId() + "]\n"
-                          + (detailed ? "\nEvery figure above comes directly from your confirmed profile facts and Java BigDecimal arithmetic (demo mode)." : "");
-            } else {
-                body = "No confirmed income facts are saved in your profile yet, so I cannot compute your yearly income. Please add your salary or income fields to continue.";
+        if (isFinance) {
+            if (q.matches(".*\\b(yearly income|annual income|total income|how much do i earn|all my income)\\b.*")) {
+                Optional<CalcLine> inc = calcs.stream().filter(c -> c.label().toLowerCase(Locale.ROOT).contains("total annual income")).findFirst();
+                if (inc.isPresent()) {
+                    CalcLine c = inc.get();
+                    body = brief
+                            ? "Total annual income: " + c.rest() + " [" + c.refId() + "]."
+                            : "Based on your confirmed memories, here is the step-by-step annual income calculation [" + c.refId() + "]:\n\n"
+                              + "- Formula & result: " + c.rest() + " [" + c.refId() + "]\n"
+                              + (detailed ? "\nEvery figure above comes directly from your confirmed memories and Java BigDecimal arithmetic (demo mode)." : "");
+                } else {
+                    body = "No confirmed income details are saved in your memory yet, so I cannot compute your yearly income.";
+                }
+            } else if (q.matches(".*\\b(deductions|total deductions|tax deducted total)\\b.*")) {
+                Optional<CalcLine> ded = calcs.stream().filter(c -> c.label().toLowerCase(Locale.ROOT).contains("deductions")).findFirst();
+                body = ded.map(c -> "Your total annual deductions & tax [" + c.refId() + "]: " + c.rest() + ".")
+                        .orElse("No confirmed deduction fields are saved in your memory yet, so I cannot compute total deductions.");
             }
-        } else if (q.matches(".*\\b(deductions|total deductions|tax deducted total)\\b.*")) {
-            Optional<CalcLine> ded = calcs.stream().filter(c -> c.label().toLowerCase(Locale.ROOT).contains("deductions")).findFirst();
-            if (ded.isPresent()) {
-                CalcLine c = ded.get();
-                body = "Your total annual deductions & tax [" + c.refId() + "]: " + c.rest() + ".";
-            } else {
-                body = "No confirmed deduction fields are saved in your profile yet, so I cannot compute total deductions.";
-            }
-        }
-
-        // 2. Check specific field questions dynamically using catalogue synonyms & saved facts
-        if (body == null) {
-            boolean askingQuestion = q.contains("?") || q.startsWith("what") || q.startsWith("how") || q.startsWith("do i")
-                    || q.startsWith("tell me") || q.startsWith("show") || q.startsWith("check");
-            if (askingQuestion) {
-                FieldAlias bestAlias = null;
-                int bestTermLen = 0;
-                for (FieldAlias a : catalogueAliases) {
-                    for (String term : a.terms()) {
-                        if (q.contains(term) && term.length() > bestTermLen) {
-                            bestAlias = a;
-                            bestTermLen = term.length();
+            if (body == null) {
+                boolean asking = q.contains("?") || q.startsWith("what") || q.startsWith("how") || q.startsWith("do i")
+                        || q.startsWith("tell me") || q.startsWith("show") || q.startsWith("check");
+                if (asking && !catalogueAliases.isEmpty()) {
+                    FieldAlias bestAlias = null;
+                    int bestLen = 0;
+                    for (FieldAlias a : catalogueAliases) {
+                        for (String term : a.terms()) {
+                            if (q.contains(term) && term.length() > bestLen) {
+                                bestAlias = a;
+                                bestLen = term.length();
+                            }
+                        }
+                    }
+                    if (bestAlias != null) {
+                        String mk = bestAlias.key();
+                        Optional<MemLine> mc = clear.stream().filter(m -> m.key().equals(mk)).findFirst();
+                        if (mc.isPresent()) {
+                            MemLine ml = mc.get();
+                            body = "Based on your saved profile, your " + ml.label() + " is " + ml.valAndOrigin() + " [" + ml.refId() + "].";
+                        } else {
+                            Optional<MemLine> mv = memories.stream().filter(m -> m.key().equals(mk) && m.vague()).findFirst();
+                            if (mv.isPresent()) {
+                                MemLine ml = mv.get();
+                                body = ml.label() + " is " + ml.valAndOrigin() + " [" + ml.refId() + "], so it is not confirmed for exact totals.";
+                            } else {
+                                body = "Your " + bestAlias.label() + " is missing from your saved memory and this conversation, so I will not invent a number. Would you like to add your " + bestAlias.label() + "?";
+                            }
                         }
                     }
                 }
-                if (bestAlias != null) {
-                    String matchedKey = bestAlias.key();
-                    Optional<FactLine> matchedClear = clearFacts.stream().filter(f -> f.fieldKey().equals(matchedKey)).findFirst();
-                    if (matchedClear.isPresent()) {
-                        FactLine f = matchedClear.get();
-                        body = "Based on your saved profile, your " + f.label() + " is " + f.valAndOrigin() + " [" + f.refId() + "].";
+            }
+        }
+
+        // General assistants (Science tutor, Life coach, General assistant, etc.) & missing detail checks
+        if (body == null) {
+            if (q.matches(".*\\b(my salary|my income|how much do i earn|my net pay|my bonus|my rent)\\b.*")
+                    && clear.stream().noneMatch(m -> "FINANCE".equalsIgnoreCase(m.type()))) {
+                body = "I don't see your financial details in the memories shared with this assistant (this assistant doesn't have access to private finance memories), so I cannot answer or guess that.";
+            } else if (q.matches(".*\\b(what do you know about me|what do you remember|my memories|my profile)\\b.*")) {
+                if (clear.isEmpty()) {
+                    body = "I don't have any saved memories for you yet in this context, so I won't guess personal details.";
+                } else {
+                    StringBuilder sb = new StringBuilder("Here is what I remember about you:\n");
+                    clear.forEach(m -> sb.append("- ").append(m.label()).append(": ").append(m.valAndOrigin()).append(" [").append(m.refId()).append("]\n"));
+                    body = sb.toString().trim();
+                }
+            } else if (q.contains("osmosis")) {
+                Optional<MemLine> edu = clear.stream().filter(m -> "EDUCATION".equalsIgnoreCase(m.type()) || "occupation".equals(m.key())).findFirst();
+                Optional<MemLine> style = clear.stream().filter(m -> "preferred_answer_style".equals(m.key())).findFirst();
+                StringBuilder sb = new StringBuilder();
+                if (brief || style.isPresent()) {
+                    sb.append("Osmosis is water moving across a semi-permeable membrane from low solute concentration to high solute concentration to balance fluid levels.");
+                    edu.ifPresent(m -> sb.append(" (Relevant to your ").append(m.valAndOrigin()).append(" [").append(m.refId()).append("]: this is why isotonic vs. hypotonic IV fluids matter for red blood cells.)"));
+                    style.ifPresent(s -> sb.append(" [").append(s.refId()).append("]"));
+                } else {
+                    sb.append("Osmosis is the passive movement of water molecules across a selectively permeable membrane toward higher solute concentration.\n");
+                    edu.ifPresent(m -> sb.append("- Connection to your background [").append(m.refId()).append("]: ").append(m.valAndOrigin()).append(" — essential when choosing IV fluids so cells neither swell nor shrink.\n"));
+                    sb.append("- Compare key detail across models: ").append(r.modelIdentifier()).append(" perspective (demo mode).");
+                }
+                body = sb.toString().trim();
+            } else {
+                StringBuilder sb = new StringBuilder();
+                boolean asking = q.contains("?") || q.startsWith("what") || q.startsWith("how") || q.startsWith("explain") || q.startsWith("help");
+                if (clear.isEmpty() && memories.isEmpty()) {
+                    if (isFinance) {
+                        sb.append("I don't see any saved finance memories yet. Share your details or fill in the form to get personalized totals.");
                     } else {
-                        Optional<FactLine> matchedVague = facts.stream().filter(f -> f.fieldKey().equals(matchedKey) && f.vague()).findFirst();
-                        if (matchedVague.isPresent()) {
-                            FactLine f = matchedVague.get();
-                            body = f.label() + " is " + f.valAndOrigin() + " [" + f.refId() + "], so I did not include it in exact totals.";
-                        } else {
-                            body = "Your " + bestAlias.label() + " is missing from your saved profile and this conversation, so I will not guess or invent a number. Would you like to add your " + bestAlias.label() + "?";
-                        }
+                        sb.append("[").append(r.modelIdentifier()).append(" · demo] ")
+                                .append(asking ? "Here is a helpful overview for \"" + truncate(last, 100) + "\"" : "Noted: \"" + truncate(last, 100) + "\"")
+                                .append(". No personal memories are active in this chat yet, so no personal assumptions were made.");
                     }
                 } else {
-                    for (FactLine f : facts) {
-                        if (q.contains(f.label().toLowerCase(Locale.ROOT)) || q.contains(f.fieldKey().replace('_', ' '))) {
-                            body = f.vague()
-                                    ? f.label() + " is " + f.valAndOrigin() + " [" + f.refId() + "], so I did not include it in exact totals."
-                                    : "Based on your saved profile, your " + f.label() + " is " + f.valAndOrigin() + " [" + f.refId() + "].";
-                            break;
-                        }
+                    sb.append("[").append(r.modelIdentifier()).append("] ")
+                            .append(asking ? "Tailored response using your memories:\n" : "Noted. Here is what I have saved for you:\n");
+                    int limit = brief ? 3 : clear.size();
+                    for (int i = 0; i < Math.min(limit, clear.size()); i++) {
+                        MemLine m = clear.get(i);
+                        sb.append("- ").append(m.label()).append(": ").append(m.valAndOrigin()).append(" [").append(m.refId()).append("]\n");
                     }
-                }
-            }
-        }
-
-        // 3. Statement sharing new info or general overview
-        if (body == null) {
-            if (clearFacts.isEmpty() && facts.isEmpty()) {
-                body = "I don't see any saved finance profile facts yet. Share a figure (like your salary, rent, or freelance income) or fill in the form so I can ground my answers in your data.";
-            } else {
-                boolean asking = q.contains("?") || q.startsWith("what") || q.startsWith("how") || q.startsWith("show");
-                StringBuilder sb = new StringBuilder();
-                sb.append(asking ? "Here is what I found in your saved profile:\n" : "Noted. Here is your current saved profile summary:\n");
-                int limit = brief ? 4 : clearFacts.size();
-                for (int i = 0; i < Math.min(limit, clearFacts.size()); i++) {
-                    FactLine f = clearFacts.get(i);
-                    sb.append("- ").append(f.label()).append(": ").append(f.valAndOrigin()).append(" [").append(f.refId()).append("]\n");
-                }
-                if (!brief && !calcs.isEmpty()) {
-                    sb.append("\nComputed totals:\n");
-                    for (CalcLine c : calcs) {
-                        sb.append("- ").append(c.label()).append(": ").append(c.rest()).append(" [").append(c.refId()).append("]\n");
+                    if (!brief && !calcs.isEmpty()) {
+                        sb.append("\nComputed totals:\n");
+                        for (CalcLine c : calcs) {
+                            sb.append("- ").append(c.label()).append(": ").append(c.rest()).append(" [").append(c.refId()).append("]\n");
+                        }
                     }
                 }
                 body = sb.toString().trim();

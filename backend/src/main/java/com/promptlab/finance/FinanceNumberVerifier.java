@@ -52,9 +52,9 @@ public final class FinanceNumberVerifier {
             }
         }
 
-        // Ignore bracketed citations [F12]/[C1], numbered list prefixes, tax section codes (80C/80D), and short day-month dates (8 Dec)
+        // Ignore bracketed citations [M12]/[F12]/[C1], numbered list prefixes, tax section codes (80C/80D), and short day-month dates (8 Dec)
         String cleaned = answer
-                .replaceAll("\\[(?:F|C)\\d+]", " ")
+                .replaceAll("\\[(?:M|F|C)\\d+]", " ")
                 .replaceAll("(?m)^\\s*\\d+\\.\\s+", " ")
                 .replaceAll("(?i)\\b(?:section\\s+)?80[a-z0-9]*\\b", " ")
                 .replaceAll("(?i)\\b\\d{1,2}\\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\b", " ");
