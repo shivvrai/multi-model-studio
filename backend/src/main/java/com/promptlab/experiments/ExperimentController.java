@@ -75,4 +75,12 @@ public class ExperimentController {
     public SseEmitter retryStream(@PathVariable long runId) {
         return service.retryStream(CurrentUser.get(), runId);
     }
+
+    public record RatingRequest(Integer rating, String comment) {}
+
+    @PutMapping("/runs/{runId}/rating")
+    @Operation(summary = "Rate a finished run thumbs up/down with optional comment (flows into Improvements)")
+    public ExperimentService.RunView rateRun(@PathVariable long runId, @RequestBody RatingRequest r) {
+        return service.rateRun(CurrentUser.get(), runId, r == null ? null : r.rating(), r == null ? null : r.comment());
+    }
 }

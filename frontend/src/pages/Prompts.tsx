@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Plus, Trash2 } from "lucide-react";
 import { get, post, put } from "../api";
 import { useAuth } from "../auth";
@@ -22,6 +22,7 @@ import { Badge, Empty, ErrorBox, Pager, Spinner, fmtDate, useLoad } from "../ui"
 interface Draft {
   name: string;
   description: string;
+  category: string;
   systemInstructions: string;
   userTemplate: string;
   variables: PromptVariable[];
@@ -33,6 +34,7 @@ interface Draft {
 const EMPTY: Draft = {
   name: "",
   description: "",
+  category: "",
   systemInstructions: "",
   userTemplate: "",
   variables: [],
@@ -46,6 +48,7 @@ function toDraft(p: Prompt): Draft {
   return {
     name: p.name,
     description: p.description ?? "",
+    category: p.category ?? "",
     systemInstructions: v.systemInstructions,
     userTemplate: v.userTemplate,
     variables: v.variables,
@@ -59,11 +62,13 @@ export default function Prompts() {
   const { id } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const nav = useNavigate();
-  const { has } = useAuth();
+  const { me, has } = useAuth();
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(0);
-  const list = useLoad(() => get<Page<Prompt>>("/api/prompts", { q, status, page, size: 15 }), [q, status, page]);
+  const consumerOnly = !!me?.roles.includes("CONSUMER") && !has("ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER", "ANALYST");
+  const list = useLoad(() => (consumerOnly ? Promise.resolve(null) : get<Page<Prompt>>("/api/prompts", { q, status, page, size: 15 })), [consumerOnly, q, status, page]);
+  if (consumerOnly) return <Navigate to="/ask" replace />;
   const isNew = id === "new";
   const selectedId = id && !isNew && /^\d+$/.test(id) ? Number(id) : null;
   const improveMode = searchParams.get("improve") === "1";
@@ -126,7 +131,10 @@ export default function Prompts() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <strong className="truncate text-[13px] text-[var(--text)]">{p.name}</strong>
-                      <Badge value={p.status} />
+                      <div className="flex items-center gap-1 shrink-0">
+                        {p.category && <Badge value={p.category} tone="neutral" />}
+                        <Badge value={p.status} />
+                      </div>
                     </div>
                     <div className="mt-1 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
                       v{p.currentVersion?.versionNumber} · {p.ownerName} · {fmtDate(p.updatedAt)}
@@ -242,6 +250,7 @@ function PromptDetail({
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-[20px] font-semibold m-0">{prompt.name}</h2>
+                {prompt.category && <Badge value={prompt.category} tone="neutral" />}
                 <Badge value={prompt.status} />
               </div>
               <div className="font-mono text-[12px] tabular-nums text-[var(--text-muted)]">
@@ -435,13 +444,26 @@ function Editor({
           throw new Error("Output schema is not valid JSON: " + (e as Error).message);
         }
       }
+      const cleanVariables = d.variables.map((v) => ({
+        name: v.name,
+        label: v.label?.trim() || null,
+        type: v.type || null,
+        options:
+          v.type === "SELECT"
+            ? (v.options ?? []).map((o) => o.trim()).filter(Boolean)
+            : null,
+        description: v.description?.trim() || null,
+        defaultValue: v.defaultValue ?? null,
+        required: v.required,
+      }));
       const isImprove = improveMode || feedbackIds.length > 0;
       const body: Record<string, unknown> = {
         name: d.name,
         description: d.description,
+        category: d.category,
         systemInstructions: d.systemInstructions,
         userTemplate: d.userTemplate,
-        variables: d.variables,
+        variables: cleanVariables,
         outputFormat: d.outputFormat,
         outputSchema: d.outputFormat === "JSON" ? schema : null,
         changeNote: d.changeNote || undefined,
@@ -483,10 +505,14 @@ function Editor({
             Saving from Improvements creates a <strong>new DRAFT version</strong> and marks the linked feedback as addressed. It must go through normal approval before reaching APPROVED.
           </Alert>
         )}
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
           <div>
             <Label htmlFor="pr-name">Name</Label>
             <Input id="pr-name" value={d.name} onChange={(e) => set("name", e.target.value)} />
+          </div>
+          <div>
+            <Label htmlFor="pr-cat">Category (for Ask picker)</Label>
+            <Input id="pr-cat" value={d.category} onChange={(e) => set("category", e.target.value)} placeholder="e.g. Finance, Banking, Support" />
           </div>
           <div>
             <Label htmlFor="pr-desc">Description</Label>
@@ -504,32 +530,21 @@ function Editor({
           <Textarea id="pr-tpl" mono rows={5} value={d.userTemplate} onChange={(e) => set("userTemplate", e.target.value)} />
         </div>
 
-        <div className="space-y-2.5 rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)]/40 p-3">
+        <div className="space-y-3 rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)]/40 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <SectionLabel>Variables</SectionLabel>
-            <span className="text-[11px] text-[var(--text-muted)]">Undeclared placeholders are added as required</span>
+            <SectionLabel>Input fields</SectionLabel>
+            <span className="text-[11px] text-[var(--text-muted)]">Shown as form fields in Consumer Ask; undeclared placeholders are added as required</span>
           </div>
           {d.variables.map((v, i) => (
-            <div key={i} className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1.4fr_1fr_auto_auto] items-center">
-              <Input mono placeholder="name" value={v.name} onChange={(e) => setVar(i, { name: e.target.value })} />
-              <Input placeholder="description" value={v.description ?? ""} onChange={(e) => setVar(i, { description: e.target.value })} />
-              <Input placeholder="default" value={v.defaultValue ?? ""} onChange={(e) => setVar(i, { defaultValue: e.target.value })} />
-              <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text)] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={v.required}
-                  onChange={(e) => setVar(i, { required: e.target.checked })}
-                  className="accent-[var(--accent)]"
-                />
-                required
-              </label>
-              <Button size="icon" variant="ghost" aria-label="Remove variable" onClick={() => set("variables", d.variables.filter((_, j) => j !== i))}>
-                <Trash2 className="h-3.5 w-3.5 text-[var(--error)]" />
-              </Button>
-            </div>
+            <InputFieldEditorRow
+              key={i}
+              variable={v}
+              onChange={(patch) => setVar(i, patch)}
+              onRemove={() => set("variables", d.variables.filter((_, j) => j !== i))}
+            />
           ))}
-          <Button size="sm" variant="outline" onClick={() => set("variables", [...d.variables, { name: "", required: true }])}>
-            <Plus className="h-3.5 w-3.5" /> Add variable
+          <Button size="sm" variant="outline" onClick={() => set("variables", [...d.variables, { name: "", type: "TEXT", required: true }])}>
+            <Plus className="h-3.5 w-3.5" /> Add input field
           </Button>
         </div>
 
@@ -603,6 +618,99 @@ function Editor({
           }))
         }
       />
+    </div>
+  );
+}
+
+function InputFieldEditorRow({
+  variable: v,
+  onChange,
+  onRemove,
+}: {
+  variable: PromptVariable;
+  onChange: (patch: Partial<PromptVariable>) => void;
+  onRemove: () => void;
+}) {
+  const [optionsText, setOptionsText] = useState((v.options ?? []).join(", "));
+  const currentType = v.type ?? "TEXT";
+
+  return (
+    <div className="space-y-2 rounded-[8px] border border-[var(--border)] bg-[var(--panel)] p-2.5">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_150px_auto_auto] items-center">
+        <Input
+          mono
+          placeholder="variable_key"
+          aria-label="Variable key"
+          value={v.name}
+          onChange={(e) => onChange({ name: e.target.value })}
+        />
+        <Input
+          placeholder="Field label (optional)"
+          aria-label="Field label"
+          value={v.label ?? ""}
+          onChange={(e) => onChange({ label: e.target.value })}
+        />
+        <NativeSelect
+          aria-label="Field type"
+          value={currentType}
+          onChange={(e) => {
+            const nextType = e.target.value as PromptVariable["type"];
+            onChange({
+              type: nextType,
+              options: nextType === "SELECT" ? (optionsText ? optionsText.split(",").map((s) => s.trim()).filter(Boolean) : []) : null,
+            });
+          }}
+        >
+          <option value="TEXT">Text</option>
+          <option value="LONG_TEXT">Long text</option>
+          <option value="NUMBER">Number</option>
+          <option value="SELECT">Dropdown</option>
+          <option value="DATE">Date</option>
+          <option value="BOOLEAN">Yes / No</option>
+        </NativeSelect>
+        <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text)] cursor-pointer whitespace-nowrap px-1">
+          <input
+            type="checkbox"
+            checked={v.required}
+            onChange={(e) => onChange({ required: e.target.checked })}
+            className="accent-[var(--accent)]"
+          />
+          required
+        </label>
+        <Button size="icon" variant="ghost" aria-label="Remove input field" onClick={onRemove}>
+          <Trash2 className="h-3.5 w-3.5 text-[var(--error)]" />
+        </Button>
+      </div>
+
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <Input
+          placeholder="Help text shown under the field (optional)"
+          aria-label="Help text"
+          value={v.description ?? ""}
+          onChange={(e) => onChange({ description: e.target.value })}
+        />
+        <Input
+          placeholder="Default value (optional)"
+          aria-label="Default value"
+          value={v.defaultValue ?? ""}
+          onChange={(e) => onChange({ defaultValue: e.target.value })}
+        />
+      </div>
+
+      {currentType === "SELECT" && (
+        <div>
+          <Input
+            placeholder="Dropdown options, comma-separated (e.g. Billing, Account, Technical)"
+            aria-label="Dropdown options"
+            value={optionsText}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setOptionsText(raw);
+              onChange({ options: raw.split(",").map((s) => s.trim()).filter(Boolean) });
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

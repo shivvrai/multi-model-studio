@@ -101,8 +101,8 @@ public class DemoDataSeeder implements ApplicationRunner {
             boolean exists = jdbc.sql("SELECT count(*) FROM prompts WHERE workspace_id = ? AND lower(name) = lower(?)")
                     .param(ws).param(sp.name()).query(Long.class).single() > 0;
             if (exists) continue;
-            long pid = jdbc.sql("INSERT INTO prompts (workspace_id, owner_id, name, description, status) VALUES (?,?,?,?,?) RETURNING id")
-                    .param(ws).param(owner).param(sp.name()).param(sp.description()).param(sp.status()).query(Long.class).single();
+            long pid = jdbc.sql("INSERT INTO prompts (workspace_id, owner_id, name, description, category, status) VALUES (?,?,?,?,?,?) RETURNING id")
+                    .param(ws).param(owner).param(sp.name()).param(sp.description()).param(sp.category()).param(sp.status()).query(Long.class).single();
             long vid = jdbc.sql("""
                     INSERT INTO prompt_versions (prompt_id, version_number, system_instructions, user_template, variables, output_format, output_schema, change_note, created_by)
                     VALUES (?, 1, ?, ?, ?::jsonb, ?, ?::json, ?, ?) RETURNING id""")

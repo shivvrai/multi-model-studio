@@ -145,11 +145,17 @@ export interface SyncResult {
   providers: ProviderSync[];
 }
 
+export type PromptVariableType = "TEXT" | "LONG_TEXT" | "NUMBER" | "SELECT" | "DATE" | "BOOLEAN";
+
 export interface PromptVariable {
   name: string;
   description?: string | null;
+  helpText?: string | null;
   required: boolean;
   defaultValue?: string | null;
+  label?: string | null;
+  type?: PromptVariableType | null;
+  options?: string[] | null;
 }
 
 export interface PromptVersion {
@@ -168,12 +174,28 @@ export interface Prompt {
   id: number;
   name: string;
   description: string | null;
+  category?: string | null;
   status: "DRAFT" | "APPROVED" | "ARCHIVED";
   ownerId: number;
   ownerName: string;
   currentVersion: PromptVersion | null;
   canEdit: boolean;
   canExecute: boolean;
+  updatedAt: string;
+}
+
+export interface ConsumerPrompt {
+  id: number;
+  name: string;
+  description: string | null;
+  category?: string | null;
+  status: "APPROVED" | "DRAFT" | "ARCHIVED";
+  versionNumber: number;
+  variables: PromptVariable[];
+  outputFormat: "TEXT" | "JSON";
+  outputSchema: any;
+  canExecute: boolean;
+  createdAt?: string;
   updatedAt: string;
 }
 
@@ -203,6 +225,11 @@ export interface Run {
   cost: { totalCost: number; inputCost: number; outputCost: number; currency: string; basis: string; pricingVersion: number; longContextApplied: boolean } | null;
   ttftMs?: number | null;
   streaming?: boolean;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  confidence?: number | null;
+  myVote?: 1 | -1 | null;
+  myComment?: string | null;
 }
 
 export interface Experiment {
@@ -213,9 +240,9 @@ export interface Experiment {
   promptId: number | null;
   promptName: string | null;
   promptVersionNumber: number | null;
-  systemSnapshot: string;
-  templateSnapshot: string;
-  resolvedPrompt: string;
+  systemSnapshot?: string | null;
+  templateSnapshot?: string | null;
+  resolvedPrompt?: string | null;
   variableValues: Record<string, string>;
   outputFormat: "TEXT" | "JSON";
   outputSchema: any;
@@ -567,6 +594,8 @@ export interface FeedbackItem {
   sessionTitle: string;
   turnId: number;
   replyId: number;
+  experimentId?: number | null;
+  executionRunId?: number | null;
   userId: number;
   userName: string;
   vote: 1 | -1;
@@ -693,4 +722,22 @@ export interface BudgetOverview {
   resetsOn: string;
   countsDemoSpend: boolean;
   budgets: Budget[];
+}
+
+export interface AskSpend {
+  month: string;
+  monthStart: string;
+  resetsOn: string;
+  countsDemoSpend: boolean;
+  executions: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  spentUsd: number;
+  budgetLimitUsd: number | null;
+  warnPercent: number | null;
+  remainingUsd: number | null;
+  percentUsed: number | null;
+  percentLeft: number | null;
+  state: BudgetState | null;
 }

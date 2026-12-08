@@ -1,18 +1,23 @@
 {
   "name": "Synthetic payslip extraction",
   "description": "Extracts structured salary fields from a FICTIONAL payslip. Demo data only; never paste real payroll or PAN data.",
+  "category": "Finance",
   "status": "APPROVED",
   "systemInstructions": "You extract payroll data from synthetic documents. Use numbers without currency symbols or commas. If a field is missing, use an empty string or 0.",
   "userTemplate": "Extract the salary details for {{employee_name}} from the document below and return JSON.\n\n---\n{{document_text}}\n---",
   "variables": [
     {
       "name": "document_text",
+      "label": "Payslip text",
+      "type": "LONG_TEXT",
       "description": "Synthetic payslip / Form-16-style text",
       "required": true,
       "defaultValue": "SYNTHETIC PAYSLIP (demo data, not a real person)\nEmployee Name: Meera Iyer\nEmployer Name: Lotus Analytics Pvt Ltd (fictional)\nFinancial Year: 2024-25\nGross Salary: 1850000\nTotal Deductions: 212000\nNet Salary: 1638000\nCurrency: INR\nDocument Source: synthetic-payslip-0042"
     },
     {
       "name": "employee_name",
+      "label": "Employee name",
+      "type": "TEXT",
       "description": "Employee to extract (fictional)",
       "required": true,
       "defaultValue": "Meera Iyer"

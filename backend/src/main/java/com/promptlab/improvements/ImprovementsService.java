@@ -65,6 +65,7 @@ public class ImprovementsService {
     }
 
     public record FeedbackItem(long id, long sessionId, String sessionTitle, long turnId, long replyId,
+                               Long experimentId, Long executionRunId,
                                long userId, String userName, int vote, String comment, String question,
                                String answerSnippet, boolean addressed, Long addressedByPromptId,
                                String addressedByPromptName, Long addressedByPromptVersionId,
@@ -94,6 +95,7 @@ public class ImprovementsService {
     }
 
     private record RawRow(long id, long sessionId, String sessionTitle, long turnId, long replyId,
+                          Long experimentId, Long executionRunId,
                           long userId, String userName, long modelId, String providerCode, String modelIdentifier,
                           String modelDisplayName, Long promptId, String promptName, String promptStatus,
                           String systemPromptSnapshot, String questionSnapshot, String answerSnapshot,
@@ -107,6 +109,8 @@ public class ImprovementsService {
             rs.getString("session_title"),
             rs.getLong("turn_id"),
             rs.getLong("reply_id"),
+            (Long) rs.getObject("experiment_id"),
+            (Long) rs.getObject("execution_run_id"),
             rs.getLong("user_id"),
             rs.getString("user_name"),
             rs.getLong("model_id"),
@@ -131,7 +135,10 @@ public class ImprovementsService {
     );
 
     private static final String BASE_SELECT = """
-            SELECT f.id, f.session_id, s.title AS session_title, f.turn_id, f.reply_id,
+            SELECT f.id, COALESCE(f.session_id, 0) AS session_id,
+                   COALESCE(s.title, 'Ask: ' || ex.title, 'Experiment run') AS session_title,
+                   COALESCE(f.turn_id, 0) AS turn_id, COALESCE(f.reply_id, 0) AS reply_id,
+                   f.experiment_id, f.execution_run_id,
                    f.user_id, u.display_name AS user_name, f.model_id, m.provider_code, m.model_identifier,
                    m.display_name AS model_display_name, f.prompt_id, p.name AS prompt_name, p.status AS prompt_status,
                    f.system_prompt_snapshot, f.question_snapshot, f.answer_snapshot, f.vote, f.comment,
@@ -139,7 +146,8 @@ public class ImprovementsService {
                    f.addressed_by_prompt_version_id, apv.version_number AS addressed_by_version_number,
                    f.addressed_at, f.created_at, f.updated_at
             FROM compare_feedback f
-            JOIN arena_sessions s ON s.id = f.session_id
+            LEFT JOIN arena_sessions s ON s.id = f.session_id
+            LEFT JOIN experiments ex ON ex.id = f.experiment_id
             JOIN users u ON u.id = f.user_id
             JOIN models m ON m.id = f.model_id
             LEFT JOIN prompts p ON p.id = f.prompt_id
@@ -355,7 +363,8 @@ public class ImprovementsService {
     }
 
     private static FeedbackItem toItem(RawRow r) {
-        return new FeedbackItem(r.id(), r.sessionId(), r.sessionTitle(), r.turnId(), r.replyId(), r.userId(),
+        return new FeedbackItem(r.id(), r.sessionId(), r.sessionTitle(), r.turnId(), r.replyId(),
+                r.experimentId(), r.executionRunId(), r.userId(),
                 r.userName(), r.vote(), r.comment(), r.questionSnapshot(), clip(r.answerSnapshot(), 320),
                 r.addressedAt() != null, r.addressedByPromptId(), r.addressedByPromptName(),
                 r.addressedByPromptVersionId(), r.addressedByVersionNumber(), r.addressedAt(),

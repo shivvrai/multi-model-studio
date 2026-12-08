@@ -55,6 +55,52 @@ public class BudgetService {
         return new Overview(start.toString().substring(0, 7), start, start.plusMonths(1), demo, list(u.workspaceId(), demo));
     }
 
+    public record PersonalSpend(String month, LocalDate monthStart, LocalDate resetsOn, boolean countsDemoSpend,
+                                long executions, long inputTokens, long outputTokens, long totalTokens,
+                                BigDecimal spentUsd, BigDecimal budgetLimitUsd, Integer warnPercent,
+                                BigDecimal remainingUsd, Double percentUsed, Double percentLeft, State state) {}
+
+    /** This calendar month's spend and token usage for the caller alone, plus their personal USER budget if set. */
+    public PersonalSpend personalSpend(AuthUser u) {
+        LocalDate start = monthStart();
+        boolean demo = countsDemo(u.workspaceId());
+        OffsetDateTime from = start.atStartOfDay().atOffset(ZoneOffset.UTC);
+        Map<String, Object> usageRow = jdbc.sql("""
+                SELECT count(*) AS executions,
+                       COALESCE(sum(ur.input_tokens), 0) AS input_tokens,
+                       COALESCE(sum(ur.output_tokens), 0) AS output_tokens,
+                       COALESCE(sum(ur.total_tokens), 0) AS total_tokens,
+                       COALESCE(sum(cr.total_cost), 0) AS spent
+                FROM usage_records ur
+                LEFT JOIN cost_records cr ON cr.usage_record_id = ur.id
+                WHERE ur.user_id = :uid AND ur.created_at >= :from
+                  AND (CASE WHEN :demo THEN ur.usage_source = 'DEMO' ELSE ur.usage_source <> 'DEMO' END)""")
+                .param("uid", u.id()).param("from", from).param("demo", demo)
+                .query().singleRow();
+
+        long executions = ((Number) usageRow.get("executions")).longValue();
+        long inputTokens = ((Number) usageRow.get("input_tokens")).longValue();
+        long outputTokens = ((Number) usageRow.get("output_tokens")).longValue();
+        long totalTokens = ((Number) usageRow.get("total_tokens")).longValue();
+        BigDecimal spent = ((BigDecimal) usageRow.get("spent")).setScale(6, RoundingMode.HALF_UP);
+
+        var budgetRow = jdbc.sql("""
+                SELECT monthly_limit_usd, warn_percent FROM budgets
+                WHERE workspace_id = ? AND scope = 'USER' AND user_id = ?""")
+                .param(u.workspaceId()).param(u.id())
+                .query((rs, i) -> Map.entry(rs.getBigDecimal("monthly_limit_usd"), rs.getInt("warn_percent")))
+                .optional().orElse(null);
+
+        BigDecimal limit = budgetRow == null ? null : budgetRow.getKey();
+        Integer warn = budgetRow == null ? null : budgetRow.getValue();
+        BigDecimal remaining = limit == null ? null : limit.subtract(spent).max(BigDecimal.ZERO).setScale(6, RoundingMode.HALF_UP);
+        Double pctUsed = limit == null ? null : percent(spent, limit);
+        Double pctLeft = pctUsed == null ? null : Math.max(0.0, Math.round((100.0 - pctUsed) * 10.0) / 10.0);
+        State st = limit == null ? null : state(spent, limit, warn);
+        return new PersonalSpend(start.toString().substring(0, 7), start, start.plusMonths(1), demo,
+                executions, inputTokens, outputTokens, totalTokens, spent, limit, warn, remaining, pctUsed, pctLeft, st);
+    }
+
     private List<Budget> list(long ws, boolean demo) {
         Map<Long, BigDecimal> byUser = spend(ws, "ur.user_id", demo);
         Map<Long, BigDecimal> byModel = spend(ws, "ur.model_id", demo);

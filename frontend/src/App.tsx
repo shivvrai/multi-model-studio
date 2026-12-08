@@ -18,6 +18,7 @@ import {
   PanelLeftOpen,
   Settings as SettingsIcon,
   ShieldAlert,
+  Sparkles,
   Sun,
   Users,
   Wrench,
@@ -44,6 +45,7 @@ import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import type { Role } from "./types";
 
+const Ask = lazy(() => import("./pages/Ask"));
 const Playground = lazy(() => import("./pages/Playground"));
 const Prompts = lazy(() => import("./pages/Prompts"));
 const SharedContext = lazy(() => import("./pages/SharedContext"));
@@ -99,7 +101,9 @@ function Guard({ roles, children }: { roles: Role[]; children: ReactNode }) {
 const EVAL_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER", "ANALYST"];
 const COMPARE_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER"];
 const IMPROVEMENTS_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR"];
-const RUN_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER", "CONSUMER"];
+const PLAYGROUND_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER"];
+const ASK_ROLES: Role[] = ["CONSUMER", "ADMIN", "PROMPT_CREATOR"];
+const NON_CONSUMER_ONLY: Role[] = ["ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER", "ANALYST"];
 
 interface NavItem {
   to: string;
@@ -111,11 +115,12 @@ interface NavItem {
 }
 
 const NAV: NavItem[] = [
-  { to: "/", label: "Dashboard", group: "Build", icon: LayoutDashboard, end: true },
-  { to: "/playground", label: "Playground", group: "Build", icon: FlaskConical, roles: RUN_ROLES },
+  { to: "/", label: "Dashboard", group: "Build", icon: LayoutDashboard, roles: NON_CONSUMER_ONLY, end: true },
+  { to: "/ask", label: "Ask", group: "Build", icon: Sparkles, roles: ASK_ROLES },
+  { to: "/playground", label: "Playground", group: "Build", icon: FlaskConical, roles: PLAYGROUND_ROLES },
   { to: "/compare", label: "Compare Chat", group: "Build", icon: Columns3, roles: COMPARE_ROLES },
   { to: "/improvements", label: "Improvements", group: "Build", icon: Wrench, roles: IMPROVEMENTS_ROLES },
-  { to: "/prompts", label: "Prompt Library", group: "Build", icon: BookOpen },
+  { to: "/prompts", label: "Prompt Library", group: "Build", icon: BookOpen, roles: NON_CONSUMER_ONLY },
   { to: "/evals", label: "LLM Evals", group: "Build", icon: CheckCircle2, roles: EVAL_ROLES },
   { to: "/context", label: "Shared Context", group: "Build", icon: MessageSquare },
   { to: "/history", label: "Execution History", group: "Observe", icon: HistoryIcon },
@@ -129,6 +134,7 @@ const GROUPS: NavItem["group"][] = ["Build", "Observe", "Workspace"];
 
 function routeTitle(pathname: string): string {
   if (pathname === "/") return "Dashboard";
+  if (pathname.startsWith("/ask")) return "Ask";
   if (pathname.startsWith("/playground")) return "Playground";
   if (pathname.startsWith("/compare")) return "Compare Chat";
   if (pathname.startsWith("/improvements")) return "Improvements";
@@ -184,6 +190,7 @@ export default function App() {
   if (loading) return <div className="flex min-h-screen items-center justify-center"><Spinner /></div>;
   if (!me) return <Login />;
 
+  const consumerOnly = me.roles.includes("CONSUMER") && !has("ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER", "ANALYST");
   const pageTitle = routeTitle(location.pathname);
 
   return (
@@ -348,8 +355,20 @@ export default function App() {
             <ModeBanner mode={me.executionMode} />
             <Suspense fallback={<div className="py-12"><Spinner /></div>}>
               <Routes>
-                <Route path="/" element={<Dashboard />} />
-                <Route path="/playground" element={<Guard roles={RUN_ROLES}><Playground /></Guard>} />
+                <Route path="/" element={consumerOnly ? <Navigate to="/ask" replace /> : <Dashboard />} />
+                <Route path="/ask" element={<Guard roles={ASK_ROLES}><Ask /></Guard>} />
+                <Route
+                  path="/playground"
+                  element={
+                    consumerOnly ? (
+                      <Navigate to="/ask" replace />
+                    ) : (
+                      <Guard roles={PLAYGROUND_ROLES}>
+                        <Playground />
+                      </Guard>
+                    )
+                  }
+                />
                 <Route path="/compare" element={<Guard roles={COMPARE_ROLES}><CompareChat /></Guard>} />
                 <Route path="/compare/:sessionId" element={<Guard roles={COMPARE_ROLES}><CompareChat /></Guard>} />
                 <Route path="/improvements" element={<Guard roles={IMPROVEMENTS_ROLES}><Improvements /></Guard>} />

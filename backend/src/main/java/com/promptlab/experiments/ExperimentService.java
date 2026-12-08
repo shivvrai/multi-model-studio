@@ -1,5 +1,6 @@
 package com.promptlab.experiments;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.promptlab.admin.SettingsService;
 import com.promptlab.auth.AuthUser;
@@ -66,11 +67,14 @@ public class ExperimentService {
                           String errorMessage, Integer latencyMs, String structuredOutputMode, String jsonParseStatus,
                           String jsonParseError, boolean jsonExtractedFromCodeFence, String schemaValidationStatus,
                           JsonNode schemaErrors, JsonNode providerMetadata, Map<String, Object> usage, Map<String, Object> cost,
-                          Object startedAt, Object completedAt) {}
+                          Object startedAt, Object completedAt, Double confidence, Integer myVote, String myComment) {}
 
     public record ExperimentView(long id, String title, long userId, String userName, Long promptId, String promptName,
-                                 Long promptVersionId, Integer promptVersionNumber, String systemSnapshot, String templateSnapshot,
-                                 String resolvedPrompt, JsonNode variableValues, String outputFormat, JsonNode outputSchema,
+                                 Long promptVersionId, Integer promptVersionNumber,
+                                 @JsonInclude(JsonInclude.Include.NON_NULL) String systemSnapshot,
+                                 @JsonInclude(JsonInclude.Include.NON_NULL) String templateSnapshot,
+                                 @JsonInclude(JsonInclude.Include.NON_NULL) String resolvedPrompt,
+                                 JsonNode variableValues, String outputFormat, JsonNode outputSchema,
                                  String executionMode, Object createdAt, List<RunView> runs, boolean complete) {}
 
     // ------------------------------------------------------------------ create & run
@@ -110,7 +114,7 @@ public class ExperimentService {
 
                 List<CompletableFuture<Void>> futures = created.runIds().stream()
                         .map(runId -> CompletableFuture.runAsync(
-                                () -> streamSingleRun(runId, u.workspaceId(), sse), executor))
+                                () -> streamSingleRun(runId, u.workspaceId(), u.id(), sse), executor))
                         .toList();
                 awaitAll(futures, u.workspaceId());
 
@@ -134,13 +138,13 @@ public class ExperimentService {
 
         executor.submit(() -> {
             try {
-                RunView started = toView(repo.run(newId).orElseThrow());
+                RunView started = toView(repo.run(newId).orElseThrow(), u.id());
                 Map<String, Object> initEv = new LinkedHashMap<>();
                 initEv.put("type", "init");
                 initEv.put("run", started);
                 sse.send(initEv);
 
-                streamSingleRun(newId, u.workspaceId(), sse);
+                streamSingleRun(newId, u.workspaceId(), u.id(), sse);
 
                 if (!sse.isClosed()) {
                     Map<String, Object> doneAll = new LinkedHashMap<>();
@@ -155,7 +159,7 @@ public class ExperimentService {
         return sse.emitter();
     }
 
-    private void streamSingleRun(long runId, long workspaceId, SseStreams.Session sse) {
+    private void streamSingleRun(long runId, long workspaceId, long userId, SseStreams.Session sse) {
         ExperimentRepository.RunRow run = repo.run(runId).orElseThrow();
         long modelId = run.modelId();
         AtomicReference<Integer> ttftRef = new AtomicReference<>();
@@ -182,7 +186,7 @@ public class ExperimentService {
         runner.executeStreaming(runId, workspaceId, listener, sse.cancellation());
         if (sse.isClosed()) return;
 
-        RunView finalRun = toView(repo.run(runId).orElseThrow());
+        RunView finalRun = toView(repo.run(runId).orElseThrow(), userId);
         Integer ttft = ttftRef.get();
         if (ttft == null && finalRun.providerMetadata() != null && finalRun.providerMetadata().hasNonNull("ttftMs")) {
             ttft = finalRun.providerMetadata().path("ttftMs").asInt();
@@ -319,7 +323,7 @@ public class ExperimentService {
         long newId = createRetryRecord(u, runId);
         CompletableFuture<Void> f = CompletableFuture.runAsync(() -> runner.execute(newId, u.workspaceId()), executor);
         if (wait) awaitAll(List.of(f), u.workspaceId());
-        return toView(repo.run(newId).orElseThrow());
+        return toView(repo.run(newId).orElseThrow(), u.id());
     }
 
     private long createRetryRecord(AuthUser u, long runId) {
@@ -354,24 +358,115 @@ public class ExperimentService {
         ExperimentRepository.ExperimentRow e = repo.find(id).orElseThrow(() -> ApiException.notFound("Experiment"));
         if (e.userId() != u.id() && !canViewAll(u)) throw ApiException.notFound("Experiment");
         List<ExperimentRepository.RunRow> rows = repo.runs(id);
+        List<Long> runIds = rows.stream().map(ExperimentRepository.RunRow::id).toList();
         // one query for every run's usage and cost instead of one per run (this view is polled every second)
-        Map<Long, Map<String, Object>> usageByRun = usage.forRuns(rows.stream().map(ExperimentRepository.RunRow::id).toList());
-        List<RunView> runs = rows.stream().map(r -> toView(r, usageByRun.get(r.id()))).toList();
+        Map<Long, Map<String, Object>> usageByRun = usage.forRuns(runIds);
+        Map<Long, RatingRow> ratingsByRun = myRatings(u.id(), runIds);
+        List<RunView> runs = rows.stream().map(r -> toView(r, usageByRun.get(r.id()), ratingsByRun.get(r.id()))).toList();
         boolean complete = runs.stream().noneMatch(r -> r.status().equals("PENDING") || r.status().equals("RUNNING"));
+        if (u.isConsumerOnly()) {
+            return new ExperimentView(e.id(), e.title(), e.userId(), e.userName(), e.promptId(), e.promptName(), e.promptVersionId(),
+                    e.promptVersionNumber(), null, null, null, e.variableValues(),
+                    e.outputFormat(), e.outputSchema(), e.executionMode(), e.createdAt(), runs, complete);
+        }
         return new ExperimentView(e.id(), e.title(), e.userId(), e.userName(), e.promptId(), e.promptName(), e.promptVersionId(),
                 e.promptVersionNumber(), e.systemSnapshot(), e.templateSnapshot(), e.resolvedPrompt(), e.variableValues(),
                 e.outputFormat(), e.outputSchema(), e.executionMode(), e.createdAt(), runs, complete);
     }
 
+    /** Consumer/Ask detail view: always sanitizes prompt internals for pure consumers and sorts answer cards by confidence. */
+    public ExperimentView getForAsk(AuthUser u, long id) {
+        ExperimentView view = get(u, id);
+        return new ExperimentView(view.id(), view.title(), view.userId(), view.userName(), view.promptId(), view.promptName(),
+                view.promptVersionId(), view.promptVersionNumber(), view.systemSnapshot(), view.templateSnapshot(),
+                view.resolvedPrompt(), view.variableValues(), view.outputFormat(), view.outputSchema(), view.executionMode(),
+                view.createdAt(), AskAnswerSupport.sortRunsForAsk(view.runs()), view.complete());
+    }
+
+    /** Records or clears thumbs up (1) / thumbs down (-1) feedback + optional 500-char comment on a finished run. */
+    public RunView rateRun(AuthUser u, long runId, Integer rating, String comment) {
+        ExperimentRepository.RunRow r = repo.run(runId).orElseThrow(() -> ApiException.notFound("Run"));
+        ExperimentRepository.ExperimentRow e = repo.find(r.experimentId()).orElseThrow(() -> ApiException.notFound("Experiment"));
+        if (e.userId() != u.id() && !u.isAdmin()) {
+            throw ApiException.forbidden("Only the owner of this run can rate it");
+        }
+        if (!"SUCCEEDED".equals(r.status()) && !"FAILED".equals(r.status()) && !"TIMEOUT".equals(r.status())) {
+            throw ApiException.conflict("Wait for the answer to finish before rating it");
+        }
+        Integer v = rating == null || rating == 0 ? null : rating;
+        if (v != null && v != 1 && v != -1) {
+            throw ApiException.badRequest("rating must be 1, -1 or 0");
+        }
+        String cleanComment = comment == null ? null : comment.trim();
+        if (cleanComment != null && cleanComment.isEmpty()) cleanComment = null;
+        if (cleanComment != null && cleanComment.length() > 500) {
+            throw ApiException.badRequest("Feedback comment is limited to 500 characters");
+        }
+        List<PromptVariable> declared = e.promptVersionId() == null ? List.of() : prompts.version(e.promptVersionId()).variables();
+        String questionSnap = AskAnswerSupport.buildQuestionSnapshot(e.title(), e.variableValues(), declared);
+        String answerSnap = r.responseText() != null ? r.responseText() : (r.errorMessage() != null ? r.errorMessage() : "");
+        Integer finalV = v;
+        String finalComment = cleanComment;
+        tx.executeWithoutResult(status -> {
+            if (finalV == null) {
+                jdbc.sql("DELETE FROM compare_feedback WHERE execution_run_id = ? AND user_id = ?")
+                        .param(runId).param(u.id()).update();
+            } else {
+                String storedComment = finalV == -1 ? finalComment : null;
+                jdbc.sql("""
+                        INSERT INTO compare_feedback (
+                            workspace_id, experiment_id, execution_run_id, user_id, model_id,
+                            prompt_id, prompt_version_id, system_prompt_snapshot, question_snapshot,
+                            answer_snapshot, vote, comment, updated_at
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,now())
+                        ON CONFLICT (execution_run_id, user_id) WHERE execution_run_id IS NOT NULL DO UPDATE SET
+                            vote = EXCLUDED.vote,
+                            comment = EXCLUDED.comment,
+                            prompt_id = EXCLUDED.prompt_id,
+                            prompt_version_id = EXCLUDED.prompt_version_id,
+                            system_prompt_snapshot = EXCLUDED.system_prompt_snapshot,
+                            question_snapshot = EXCLUDED.question_snapshot,
+                            answer_snapshot = EXCLUDED.answer_snapshot,
+                            addressed_by_prompt_id = NULL,
+                            addressed_by_prompt_version_id = NULL,
+                            addressed_at = NULL,
+                            updated_at = now()""")
+                        .param(u.workspaceId()).param(e.id()).param(runId).param(u.id()).param(r.modelId())
+                        .param(e.promptId()).param(e.promptVersionId())
+                        .param(e.systemSnapshot() == null ? "" : e.systemSnapshot())
+                        .param(questionSnap).param(answerSnap).param(finalV).param(storedComment)
+                        .update();
+            }
+        });
+        return toView(r, u.id());
+    }
+
     public RunView getRun(AuthUser u, long runId) {
         ExperimentRepository.RunRow r = repo.run(runId).orElseThrow(() -> ApiException.notFound("Run"));
         get(u, r.experimentId()); // access check
-        return toView(r);
+        return toView(r, u.id());
     }
 
-    RunView toView(ExperimentRepository.RunRow r) { return toView(r, usage.forRun(r.id())); }
+    RunView toView(ExperimentRepository.RunRow r, long userId) {
+        Map<Long, RatingRow> ratings = myRatings(userId, List.of(r.id()));
+        return toView(r, usage.forRun(r.id()), ratings.get(r.id()));
+    }
 
-    private RunView toView(ExperimentRepository.RunRow r, Map<String, Object> raw) {
+    private record RatingRow(int vote, String comment) {}
+
+    private Map<Long, RatingRow> myRatings(long userId, List<Long> runIds) {
+        if (runIds == null || runIds.isEmpty()) return Map.of();
+        Map<Long, RatingRow> out = new HashMap<>();
+        jdbc.sql("SELECT execution_run_id, vote, comment FROM compare_feedback WHERE user_id = :uid AND execution_run_id IN (:rids)")
+                .param("uid", userId).param("rids", runIds)
+                .query((rs, i) -> Map.entry(rs.getLong("execution_run_id"),
+                        new RatingRow(rs.getInt("vote"), rs.getString("comment"))))
+                .list()
+                .forEach(entry -> out.put(entry.getKey(), entry.getValue()));
+        return out;
+    }
+
+    private RunView toView(ExperimentRepository.RunRow r, Map<String, Object> raw, RatingRow rating) {
         Map<String, Object> usageMap = null, costMap = null;
         if (raw != null) {
             usageMap = new LinkedHashMap<>();
@@ -394,10 +489,12 @@ public class ExperimentService {
                 costMap.put("longContextApplied", raw.get("long_context_applied"));
             }
         }
+        Double confidence = "SUCCEEDED".equals(r.status()) ? AskAnswerSupport.extractConfidence(r.responseText()) : null;
         return new RunView(r.id(), r.modelId(), r.providerCode(), r.modelIdentifier(), r.modelDisplayName(), r.attempt(),
                 r.retryOfRunId(), r.superseded(), r.status(), r.demo(), r.responseText(), r.errorType(), r.errorMessage(),
                 r.latencyMs(), r.structuredOutputMode(), r.jsonParseStatus(), r.jsonParseError(), r.jsonExtractedFromFence(),
-                r.schemaValidationStatus(), r.schemaErrors(), r.providerMetadata(), usageMap, costMap, r.startedAt(), r.completedAt());
+                r.schemaValidationStatus(), r.schemaErrors(), r.providerMetadata(), usageMap, costMap, r.startedAt(), r.completedAt(),
+                confidence, rating == null ? null : rating.vote(), rating == null ? null : rating.comment());
     }
 
     public record HistoryItem(long id, String title, String userName, Long promptId, String promptName, Integer promptVersionNumber,
