@@ -355,8 +355,18 @@ public class PromptService {
 
     // ------------------------------------------------------------------ resolution
 
-    /** Applies defaults, checks required variables and declared field types, and renders system + user templates. */
+    /** Applies defaults, checks required variables (including {{profile.<field_key>}}) and declared field types, and renders templates. */
+    public ResolvedPrompt resolve(AuthUser user, String system, String template, List<PromptVariable> declared, Map<String, String> rawValues) {
+        Map<String, String> profileValues = user == null ? Map.of() : activeProfileValues(user.id());
+        return resolve(system, template, declared, rawValues, profileValues);
+    }
+
     public ResolvedPrompt resolve(String system, String template, List<PromptVariable> declared, Map<String, String> rawValues) {
+        return resolve(system, template, declared, rawValues, Map.of());
+    }
+
+    public ResolvedPrompt resolve(String system, String template, List<PromptVariable> declared,
+                                  Map<String, String> rawValues, Map<String, String> explicitProfileValues) {
         Map<String, String> values = new LinkedHashMap<>();
         if (rawValues != null) {
             rawValues.forEach((k, v) -> {
@@ -365,15 +375,27 @@ public class PromptService {
                 values.put(k, v);
             });
         }
+        Map<String, String> profileValues = new LinkedHashMap<>();
+        if (explicitProfileValues != null) profileValues.putAll(explicitProfileValues);
+
         List<PromptVariable> decl = declared == null ? List.of() : declared;
         Set<String> optional = new HashSet<>();
         for (PromptVariable v : decl) {
             if ((values.get(v.name()) == null || values.get(v.name()).isBlank()) && v.defaultValue() != null && !v.defaultValue().isBlank())
                 values.put(v.name(), v.defaultValue());
             if (!v.required()) optional.add(v.name());
+            if (v.factKey() != null && !v.factKey().isBlank()) {
+                String cur = values.get(v.name());
+                if (cur != null && !cur.isBlank()) {
+                    profileValues.putIfAbsent(v.factKey(), cur);
+                } else if (profileValues.containsKey(v.factKey())) {
+                    // Do not force explicit raw input when profile already supplies mapped variable; also support {{profile.key}} fallback
+                    values.putIfAbsent(v.name(), profileValues.get(v.factKey()));
+                }
+            }
         }
-        TemplateEngine.Resolution sys = TemplateEngine.render(system == null ? "" : system, values, optional);
-        TemplateEngine.Resolution usr = TemplateEngine.render(template, values, optional);
+        TemplateEngine.Resolution sys = TemplateEngine.render(system == null ? "" : system, values, optional, profileValues);
+        TemplateEngine.Resolution usr = TemplateEngine.render(template, values, optional, profileValues);
         LinkedHashSet<String> missing = new LinkedHashSet<>(sys.missing());
         missing.addAll(usr.missing());
         for (PromptVariable v : decl) {
@@ -392,11 +414,34 @@ public class PromptService {
         }
         Map<String, String> used = new LinkedHashMap<>();
         for (String n : TemplateEngine.variablesIn(system, template)) used.put(n, values.getOrDefault(n, ""));
+        for (String pk : TemplateEngine.profileKeysIn(system, template)) used.put("profile." + pk, profileValues.getOrDefault(pk, values.getOrDefault("profile." + pk, "")));
         for (PromptVariable v : decl) {
             String cur = values.get(v.name());
             if (cur != null && !cur.isBlank()) used.putIfAbsent(v.name(), cur);
         }
         return new ResolvedPrompt(sys.text(), usr.text(), used);
+    }
+
+    private Map<String, String> activeProfileValues(long userId) {
+        if (jdbc == null) return Map.of();
+        Map<String, String> map = new LinkedHashMap<>();
+        jdbc.sql("SELECT field_key, value::text AS val FROM finance_facts WHERE user_id = ? AND status = 'ACTIVE'")
+                .param(userId)
+                .query((rs, rowNum) -> {
+                    String key = rs.getString("field_key");
+                    JsonNode node = Jsons.read(rs.getString("val"));
+                    String amt = node.hasNonNull("amount") ? node.get("amount").decimalValue().toPlainString() : null;
+                    String txt = node.hasNonNull("text") ? node.get("text").asText() : null;
+                    String period = node.hasNonNull("period") ? node.get("period").asText() : "NONE";
+                    String cur = node.hasNonNull("currency") ? node.get("currency").asText() : null;
+                    com.promptlab.finance.FinanceModels.FactValue fv =
+                            new com.promptlab.finance.FinanceModels.FactValue(
+                                    amt == null ? null : new java.math.BigDecimal(amt), cur, period, txt);
+                    String formatted = com.promptlab.finance.FinanceParser.formatValue(fv);
+                    if (!formatted.isBlank()) map.put(key, formatted);
+                    return null;
+                }).list();
+        return map;
     }
 
     /** Variables used in the templates but not declared are added as required variables. */
@@ -444,7 +489,11 @@ public class PromptService {
         String label = v.label() == null || v.label().isBlank() ? null : v.label().trim();
         if (label != null && label.length() > 120) label = label.substring(0, 120);
         String desc = v.description() == null || v.description().isBlank() ? null : v.description().trim();
-        return new PromptVariable(v.name(), desc, v.required(), v.defaultValue(), label, rawType, cleanOpts);
+        String factKey = v.factKey() == null || v.factKey().isBlank() ? null : v.factKey().trim().toLowerCase(Locale.ROOT);
+        if (factKey != null && !factKey.matches("^[a-z][a-z0-9_.]{0,79}$")) {
+            throw ApiException.badRequest("Invalid factKey '" + v.factKey() + "' for '" + v.name() + "'");
+        }
+        return new PromptVariable(v.name(), desc, v.required(), v.defaultValue(), label, rawType, cleanOpts, factKey);
     }
 
     private static List<String> validateVariableTypes(List<PromptVariable> declared, Map<String, String> values) {

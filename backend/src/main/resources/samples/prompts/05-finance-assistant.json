@@ -1,0 +1,65 @@
+{
+  "name": "Personal finance Q&A assistant",
+  "description": "Fill in your monthly salary details and chat about take-home pay, deductions, annual totals, and taxes.",
+  "category": "Finance",
+  "status": "APPROVED",
+  "systemInstructions": "You are a personal finance assistant. Answer questions accurately using the user's saved financial profile facts and computed totals.",
+  "userTemplate": "My monthly payslip details:\nEmployer: {{employer}}\nGross Salary: {{gross_salary}}\nPF: {{pf}}\nTDS: {{tds}}\nNet Pay: {{net_pay}}\nQuestion: {{question}}",
+  "variables": [
+    {
+      "name": "employer",
+      "label": "Employer",
+      "type": "TEXT",
+      "factKey": "employer",
+      "description": "Company or employer name (synthetic)",
+      "required": false,
+      "defaultValue": "Lotus Analytics Pvt Ltd"
+    },
+    {
+      "name": "gross_salary",
+      "label": "Monthly gross salary",
+      "type": "TEXT",
+      "factKey": "gross_salary",
+      "description": "e.g. 1,50,000 or 1.5 lakh",
+      "required": false,
+      "defaultValue": "150000"
+    },
+    {
+      "name": "pf",
+      "label": "Monthly PF deduction",
+      "type": "TEXT",
+      "factKey": "pf",
+      "description": "Employee provident fund",
+      "required": false,
+      "defaultValue": "12000"
+    },
+    {
+      "name": "tds",
+      "label": "Monthly TDS / tax",
+      "type": "TEXT",
+      "factKey": "tds",
+      "description": "Tax deducted at source per month",
+      "required": false,
+      "defaultValue": "18000"
+    },
+    {
+      "name": "net_pay",
+      "label": "Monthly net pay (take-home)",
+      "type": "TEXT",
+      "factKey": "net_pay",
+      "description": "Take-home salary per month",
+      "required": true,
+      "defaultValue": "120000"
+    },
+    {
+      "name": "question",
+      "label": "First question",
+      "type": "LONG_TEXT",
+      "description": "Ask anything about your salary, deductions, or savings",
+      "required": true,
+      "defaultValue": "What is my net pay and how do my deductions look?"
+    }
+  ],
+  "outputFormat": "TEXT",
+  "outputSchema": null
+}

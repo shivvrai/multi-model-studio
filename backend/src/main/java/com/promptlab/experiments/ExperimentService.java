@@ -325,7 +325,7 @@ public class ExperimentService {
         if (schema != null && !format.equals("JSON")) throw ApiException.badRequest("A JSON Schema requires outputFormat JSON");
         if (schema != null) json.requireValidSchema(schema);
         ResponseDetail detail = ResponseDetail.parse(r.responseDetail());
-        PromptService.ResolvedPrompt resolved = prompts.resolve(system, template, vars, r.values());
+        PromptService.ResolvedPrompt resolved = prompts.resolve(u, system, template, vars, r.values());
         return new Plan(selected, promptId, versionId, title, resolved, template, format, schema, detail);
     }
 

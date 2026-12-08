@@ -11,6 +11,7 @@ import java.util.Set;
 /**
  * Variable metadata for prompt templates and Consumer input forms.
  * Supported {@code type} values: TEXT, LONG_TEXT, NUMBER, SELECT, DATE, BOOLEAN (defaults to TEXT).
+ * Optional {@code factKey} maps an Ask form input directly to a user profile field in {@code finance_fields}.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record PromptVariable(
@@ -20,12 +21,18 @@ public record PromptVariable(
         String defaultValue,
         String label,
         String type,
-        List<String> options) {
+        List<String> options,
+        String factKey) {
 
     public static final Set<String> VALID_TYPES = Set.of("TEXT", "LONG_TEXT", "NUMBER", "SELECT", "DATE", "BOOLEAN");
 
     public PromptVariable(String name, String description, boolean required, String defaultValue) {
-        this(name, description, required, defaultValue, null, null, null);
+        this(name, description, required, defaultValue, null, null, null, null);
+    }
+
+    public PromptVariable(String name, String description, boolean required, String defaultValue,
+                          String label, String type, List<String> options) {
+        this(name, description, required, defaultValue, label, type, options, null);
     }
 
     public String effectiveType() {

@@ -26,47 +26,48 @@ public class UsageService {
 
     @Transactional
     public Recorded record(long userId, long modelId, Long promptId, Long runId, Long messageId, TokenUsage u) {
-        return insert(userId, modelId, promptId, runId, messageId, null, null, null, u);
+        return insert(userId, modelId, promptId, runId, messageId, null, null, null, null, null, u);
     }
 
     /** Usage of an LLM-as-judge call made while grading an eval run (it is billed like any other model call). */
     @Transactional
     public Recorded recordJudge(long userId, long judgeModelId, long evalRunId, TokenUsage u) {
-        return insert(userId, judgeModelId, null, null, null, evalRunId, null, null, u);
+        return insert(userId, judgeModelId, null, null, null, evalRunId, null, null, null, null, u);
     }
 
     /** Usage of one model's answer in a compare chat. */
     @Transactional
     public Recorded recordArenaReply(long userId, long modelId, long replyId, TokenUsage u) {
-        return insert(userId, modelId, null, null, null, null, replyId, null, u);
+        return insert(userId, modelId, null, null, null, null, replyId, null, null, null, u);
     }
 
     /** Usage of the LLM-as-judge call that compared the answers of one compare-chat turn. */
     @Transactional
     public Recorded recordArenaJudge(long userId, long judgeModelId, long turnId, TokenUsage u) {
-        return insert(userId, judgeModelId, null, null, null, null, null, turnId, u);
+        return insert(userId, judgeModelId, null, null, null, null, null, turnId, null, null, u);
     }
 
-    /** Usage of a model call with no run, message or compare origin: PROMPT_IMPROVEMENT (Suggest fix) or HEALTH_CHECK. */
+    /** Usage of a Finance Ask assistant chat answer. */
+    @Transactional
+    public Recorded recordAskMessage(long userId, long modelId, Long promptId, long askMessageId, TokenUsage u) {
+        return insert(userId, modelId, promptId, null, null, null, null, null, askMessageId, null, u);
+    }
+
+    /** Usage of a model call with no run, message or compare origin: PROMPT_IMPROVEMENT, HEALTH_CHECK, or MEMORY_EXTRACTION. */
     @Transactional
     public Recorded recordOther(long userId, long modelId, String origin, TokenUsage u) {
-        return insert(userId, modelId, null, null, null, null, null, null, origin, u);
+        return insert(userId, modelId, null, null, null, null, null, null, null, origin, u);
     }
 
     private Recorded insert(long userId, long modelId, Long promptId, Long runId, Long messageId, Long judgeEvalRunId,
-                            Long arenaReplyId, Long judgeArenaTurnId, TokenUsage u) {
-        return insert(userId, modelId, promptId, runId, messageId, judgeEvalRunId, arenaReplyId, judgeArenaTurnId, null, u);
-    }
-
-    private Recorded insert(long userId, long modelId, Long promptId, Long runId, Long messageId, Long judgeEvalRunId,
-                            Long arenaReplyId, Long judgeArenaTurnId, String otherOrigin, TokenUsage u) {
+                            Long arenaReplyId, Long judgeArenaTurnId, Long askMessageId, String otherOrigin, TokenUsage u) {
         long usageId = jdbc.sql("""
                 INSERT INTO usage_records (user_id, model_id, prompt_id, execution_run_id, message_id, judge_eval_run_id, arena_reply_id,
-                                           judge_arena_turn_id, other_origin, input_tokens, output_tokens, total_tokens,
+                                           judge_arena_turn_id, ask_message_id, other_origin, input_tokens, output_tokens, total_tokens,
                                            cached_input_tokens, reasoning_tokens, usage_source)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""")
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""")
                 .param(userId).param(modelId).param(promptId).param(runId).param(messageId).param(judgeEvalRunId)
-                .param(arenaReplyId).param(judgeArenaTurnId).param(otherOrigin)
+                .param(arenaReplyId).param(judgeArenaTurnId).param(askMessageId).param(otherOrigin)
                 .param(u.inputTokens()).param(u.outputTokens()).param(u.totalTokens())
                 .param(u.cachedInputTokens()).param(u.reasoningTokens()).param(u.source().name())
                 .query(Long.class).single();
