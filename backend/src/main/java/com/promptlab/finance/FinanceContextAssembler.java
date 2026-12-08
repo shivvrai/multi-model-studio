@@ -30,26 +30,57 @@ public final class FinanceContextAssembler {
                                      String question,
                                      ModelInfo model,
                                      int outputCap) {
+        return assemble(taskSystemPrompt, activeFacts, metrics, priorMessages, question, model, outputCap, null);
+    }
+
+    public static Assembled assemble(String taskSystemPrompt,
+                                     List<FinanceModels.FinanceFact> activeFacts,
+                                     List<FinanceModels.ComputedMetric> metrics,
+                                     List<ChatMessage> priorMessages,
+                                     String question,
+                                     ModelInfo model,
+                                     int outputCap,
+                                     String clarifyingQuestion) {
         StringBuilder sys = new StringBuilder();
         if (taskSystemPrompt != null && !taskSystemPrompt.isBlank()) {
             sys.append(taskSystemPrompt.trim()).append("\n\n");
         }
         sys.append("## Grounding rules\n")
-                .append("- Answer using ONLY the saved profile facts [F...], computed totals [C...], and messages from this chat.\n")
+                .append("- Answer using ONLY the saved CLEAR profile facts [F...], computed totals [C...], and messages from this chat.\n")
                 .append("- Cite every number with its [F<id>] or [C<n>] source id.\n")
                 .append("- Show calculations step by step using the given metrics.\n")
+                .append("- NEVER include VAGUE / unconfirmed facts in exact totals. If mentioning one, phrase it as \"approximately ₹X, from what you said in chat (not confirmed)\".\n")
                 .append("- If a requested field is missing from [F...] and the conversation, state exactly which field is missing, offer to add it, and NEVER invent or estimate numbers.\n\n");
 
-        sys.append("## User finance profile (ACTIVE facts)\n");
-        if (activeFacts == null || activeFacts.isEmpty()) {
-            sys.append("- (no saved finance facts yet)\n");
-        } else {
+        List<FinanceModels.FinanceFact> clearFacts = new ArrayList<>();
+        List<FinanceModels.FinanceFact> vagueFacts = new ArrayList<>();
+        if (activeFacts != null) {
             for (FinanceModels.FinanceFact f : activeFacts) {
+                if ("VAGUE".equalsIgnoreCase(f.clarity())) vagueFacts.add(f);
+                else clearFacts.add(f);
+            }
+        }
+
+        sys.append("## User finance profile (ACTIVE facts)\n");
+        if (clearFacts.isEmpty()) {
+            sys.append("- (no confirmed finance facts yet)\n");
+        } else {
+            for (FinanceModels.FinanceFact f : clearFacts) {
                 String date = f.createdAt() == null ? "" : ", " + SHORT_DATE.format(f.createdAt());
                 sys.append("- [F").append(f.id()).append("] ")
                         .append(f.label()).append(" (").append(f.fieldKey()).append("): ")
                         .append(FinanceParser.formatValue(f.value()))
                         .append(" (from ").append(f.source().toLowerCase(Locale.ROOT)).append(date).append(")\n");
+            }
+        }
+
+        if (!vagueFacts.isEmpty()) {
+            sys.append("\n## Unconfirmed / vague details (do NOT use in exact totals)\n");
+            for (FinanceModels.FinanceFact f : vagueFacts) {
+                sys.append("- [F").append(f.id()).append("] ")
+                        .append(f.label()).append(" (").append(f.fieldKey()).append("): approximately ")
+                        .append(FinanceParser.formatValue(f.value()))
+                        .append(" (from what you said in chat, not confirmed)\n");
             }
         }
 
@@ -65,6 +96,12 @@ public final class FinanceContextAssembler {
                 if (m.note() != null) sys.append(" — ").append(m.note());
                 sys.append("\n");
             }
+        }
+
+        if (clarifyingQuestion != null && !clarifyingQuestion.isBlank()) {
+            sys.append("\n## Clarifying question to append at the end of your reply\n")
+                    .append("- End your response with this single short clarifying question: ")
+                    .append(clarifyingQuestion.trim()).append("\n");
         }
 
         String finalSys = sys.toString();

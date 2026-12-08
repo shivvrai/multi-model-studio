@@ -178,20 +178,34 @@ public class DemoAdapter implements ModelAdapter {
     }
 
     private static String groundedFinanceChatText(ProviderRequest r, String sys, String last) {
-        record FactLine(String refId, String label, String fieldKey, String valAndOrigin) {}
+        record FactLine(String refId, String label, String fieldKey, String valAndOrigin, boolean vague) {}
         record CalcLine(String refId, String label, String rest) {}
 
         List<FactLine> facts = new ArrayList<>();
         List<CalcLine> calcs = new ArrayList<>();
+        String clarifyQuestion = null;
+        boolean inVagueSection = false;
         Pattern factPat = Pattern.compile("^- \\[(F\\d+)]\\s+(.+?)\\s+\\(([^)]+)\\):\\s+(.+)$");
         Pattern calcPat = Pattern.compile("^- \\[(C\\d+)]\\s+([^:]+):\\s+(.+)$");
         for (String line : sys.split("\n")) {
-            Matcher fm = factPat.matcher(line.trim());
-            if (fm.matches()) {
-                facts.add(new FactLine(fm.group(1), fm.group(2), fm.group(3), fm.group(4)));
+            String trimmed = line.trim();
+            if (trimmed.startsWith("## Unconfirmed / vague")) {
+                inVagueSection = true;
                 continue;
             }
-            Matcher cm = calcPat.matcher(line.trim());
+            if (trimmed.startsWith("## ")) {
+                inVagueSection = false;
+            }
+            if (trimmed.startsWith("- End your response with this single short clarifying question:")) {
+                clarifyQuestion = trimmed.substring("- End your response with this single short clarifying question:".length()).trim();
+                continue;
+            }
+            Matcher fm = factPat.matcher(trimmed);
+            if (fm.matches()) {
+                facts.add(new FactLine(fm.group(1), fm.group(2), fm.group(3), fm.group(4), inVagueSection));
+                continue;
+            }
+            Matcher cm = calcPat.matcher(trimmed);
             if (cm.matches()) {
                 calcs.add(new CalcLine(cm.group(1), cm.group(2), cm.group(3)));
             }
@@ -201,84 +215,106 @@ public class DemoAdapter implements ModelAdapter {
         boolean brief = sys.contains("at most about 120 words") || r.maxOutputTokens() <= 600;
         boolean detailed = sys.contains("thorough, step-by-step");
 
-        // 1. Check total / yearly / annual / deduction summary queries
+        List<FactLine> clearFacts = facts.stream().filter(f -> !f.vague()).toList();
+        String body = null;
+
+        // 1. Check total / yearly / annual / deduction summary queries (uses CLEAR facts / BigDecimal calcs only)
         if (q.matches(".*\\b(yearly income|annual income|total income|how much do i earn|all my income)\\b.*")) {
             Optional<CalcLine> inc = calcs.stream().filter(c -> c.label().toLowerCase(Locale.ROOT).contains("total annual income")).findFirst();
             if (inc.isPresent()) {
                 CalcLine c = inc.get();
-                if (brief) {
-                    return "Total annual income: " + c.rest() + " [" + c.refId() + "].";
-                }
-                return "Based on your saved profile facts, here is the step-by-step annual income calculation [" + c.refId() + "]:\n\n"
-                        + "- Formula & result: " + c.rest() + " [" + c.refId() + "]\n"
-                        + (detailed ? "\nEvery figure above comes directly from your stored profile facts and Java BigDecimal arithmetic (demo mode)." : "");
+                body = brief
+                        ? "Total annual income: " + c.rest() + " [" + c.refId() + "]."
+                        : "Based on your saved profile facts, here is the step-by-step annual income calculation [" + c.refId() + "]:\n\n"
+                          + "- Formula & result: " + c.rest() + " [" + c.refId() + "]\n"
+                          + (detailed ? "\nEvery figure above comes directly from your confirmed profile facts and Java BigDecimal arithmetic (demo mode)." : "");
+            } else {
+                body = "No confirmed income facts are saved in your profile yet, so I cannot compute your yearly income. Please add your salary or income fields to continue.";
             }
-            return "No income facts are saved in your profile yet, so I cannot compute your yearly income. Please add your salary or income fields to continue.";
-        }
-        if (q.matches(".*\\b(deductions|total deductions|tax deducted total)\\b.*")) {
+        } else if (q.matches(".*\\b(deductions|total deductions|tax deducted total)\\b.*")) {
             Optional<CalcLine> ded = calcs.stream().filter(c -> c.label().toLowerCase(Locale.ROOT).contains("deductions")).findFirst();
             if (ded.isPresent()) {
                 CalcLine c = ded.get();
-                return "Your total annual deductions & tax [" + c.refId() + "]: " + c.rest() + ".";
+                body = "Your total annual deductions & tax [" + c.refId() + "]: " + c.rest() + ".";
+            } else {
+                body = "No confirmed deduction fields are saved in your profile yet, so I cannot compute total deductions.";
             }
-            return "No deduction fields are saved in your profile yet, so I cannot compute total deductions.";
         }
 
-        // 2. Check specific field questions (including common missing fields)
-        record FieldAlias(String key, String label, List<String> terms) {}
-        List<FieldAlias> aliases = List.of(
-                new FieldAlias("bonus", "Bonus", List.of("bonus", "variable pay", "incentive")),
-                new FieldAlias("net_pay", "Net pay", List.of("net pay", "take-home", "take home", "in-hand", "in hand", "net salary")),
-                new FieldAlias("gross_salary", "Gross salary", List.of("gross salary", "gross pay", "gross")),
-                new FieldAlias("basic", "Basic salary", List.of("basic salary", "basic pay", "basic")),
-                new FieldAlias("hra", "HRA", List.of("hra", "house rent allowance")),
-                new FieldAlias("pf", "Provident Fund (PF)", List.of("pf", "epf", "provident fund")),
-                new FieldAlias("tds", "TDS", List.of("tds", "tax deducted")),
-                new FieldAlias("professional_tax", "Professional tax", List.of("professional tax", "prof tax")),
-                new FieldAlias("freelance_income", "Freelance income", List.of("freelance", "freelancing", "side income")),
-                new FieldAlias("rental_income", "Rental income", List.of("rental income", "rent received")),
-                new FieldAlias("other_income", "Other income", List.of("other income", "interest income")),
-                new FieldAlias("rent_paid", "Rent paid", List.of("rent paid", "paying rent", "house rent")),
-                new FieldAlias("home_loan_emi", "Home loan EMI", List.of("home loan", "emi")),
-                new FieldAlias("section_80c", "Section 80C", List.of("80c", "ppf", "elss")),
-                new FieldAlias("section_80d", "Section 80D", List.of("80d", "health insurance", "medical insurance")),
-                new FieldAlias("employer", "Employer", List.of("employer", "company", "organization")),
-                new FieldAlias("tax_regime", "Tax regime", List.of("tax regime", "regime"))
-        );
+        // 2. Check specific field questions (clear vs vague/unconfirmed vs missing)
+        if (body == null) {
+            record FieldAlias(String key, String label, List<String> terms) {}
+            List<FieldAlias> aliases = List.of(
+                    new FieldAlias("bonus", "Bonus", List.of("bonus", "variable pay", "incentive")),
+                    new FieldAlias("net_pay", "Net pay", List.of("net pay", "take-home", "take home", "in-hand", "in hand", "net salary")),
+                    new FieldAlias("gross_salary", "Gross salary", List.of("gross salary", "gross pay", "gross")),
+                    new FieldAlias("basic", "Basic salary", List.of("basic salary", "basic pay", "basic")),
+                    new FieldAlias("hra", "HRA", List.of("hra", "house rent allowance")),
+                    new FieldAlias("pf", "Provident Fund (PF)", List.of("pf", "epf", "provident fund")),
+                    new FieldAlias("tds", "TDS", List.of("tds", "tax deducted")),
+                    new FieldAlias("professional_tax", "Professional tax", List.of("professional tax", "prof tax")),
+                    new FieldAlias("freelance_income", "Freelance income", List.of("freelance", "freelancing", "side income")),
+                    new FieldAlias("rental_income", "Rental income", List.of("rental income", "rent received")),
+                    new FieldAlias("other_income", "Other income", List.of("other income", "interest income")),
+                    new FieldAlias("rent_paid", "Rent paid", List.of("rent paid", "paying rent", "house rent")),
+                    new FieldAlias("home_loan_emi", "Home loan EMI", List.of("home loan", "emi")),
+                    new FieldAlias("section_80c", "Section 80C", List.of("80c", "ppf", "elss")),
+                    new FieldAlias("section_80d", "Section 80D", List.of("80d", "health insurance", "medical insurance")),
+                    new FieldAlias("employer", "Employer", List.of("employer", "company", "organization")),
+                    new FieldAlias("tax_regime", "Tax regime", List.of("tax regime", "regime"))
+            );
 
-        boolean askingQuestion = q.contains("?") || q.startsWith("what") || q.startsWith("how") || q.startsWith("do i")
-                || q.startsWith("tell me") || q.startsWith("show") || q.startsWith("check");
-        for (FieldAlias a : aliases) {
-            boolean mentionsTerm = a.terms().stream().anyMatch(q::contains);
-            if (!mentionsTerm) continue;
-            Optional<FactLine> matchedFact = facts.stream().filter(f -> f.fieldKey().equals(a.key())).findFirst();
-            if (matchedFact.isPresent() && askingQuestion) {
-                FactLine f = matchedFact.get();
-                return "Based on your saved profile, your " + f.label() + " is " + f.valAndOrigin() + " [" + f.refId() + "].";
-            }
-            if (matchedFact.isEmpty() && askingQuestion) {
-                return "Your " + a.label() + " is missing from your saved profile and this conversation, so I will not guess or invent a number. Would you like to add your " + a.label() + "?";
+            boolean askingQuestion = q.contains("?") || q.startsWith("what") || q.startsWith("how") || q.startsWith("do i")
+                    || q.startsWith("tell me") || q.startsWith("show") || q.startsWith("check");
+            if (askingQuestion) {
+                for (FieldAlias a : aliases) {
+                    boolean mentionsTerm = a.terms().stream().anyMatch(q::contains);
+                    if (!mentionsTerm) continue;
+                    Optional<FactLine> matchedClear = clearFacts.stream().filter(f -> f.fieldKey().equals(a.key())).findFirst();
+                    if (matchedClear.isPresent()) {
+                        FactLine f = matchedClear.get();
+                        body = "Based on your saved profile, your " + f.label() + " is " + f.valAndOrigin() + " [" + f.refId() + "].";
+                        break;
+                    }
+                    Optional<FactLine> matchedVague = facts.stream().filter(f -> f.fieldKey().equals(a.key()) && f.vague()).findFirst();
+                    if (matchedVague.isPresent()) {
+                        FactLine f = matchedVague.get();
+                        body = f.label() + " is " + f.valAndOrigin() + " [" + f.refId() + "], so I did not include it in exact totals.";
+                        break;
+                    }
+                    body = "Your " + a.label() + " is missing from your saved profile and this conversation, so I will not guess or invent a number. Would you like to add your " + a.label() + "?";
+                    break;
+                }
             }
         }
 
         // 3. Statement sharing new info or general overview
-        if (facts.isEmpty()) {
-            return "I don't see any saved finance profile facts yet. Share a figure (like your salary, rent, or freelance income) or fill in the form so I can ground my answers in your data.";
-        }
-        StringBuilder sb = new StringBuilder();
-        sb.append(askingQuestion ? "Here is what I found in your saved profile:\n" : "Noted. Here is your current saved profile summary:\n");
-        int limit = brief ? 4 : facts.size();
-        for (int i = 0; i < Math.min(limit, facts.size()); i++) {
-            FactLine f = facts.get(i);
-            sb.append("- ").append(f.label()).append(": ").append(f.valAndOrigin()).append(" [").append(f.refId()).append("]\n");
-        }
-        if (!brief && !calcs.isEmpty()) {
-            sb.append("\nComputed totals:\n");
-            for (CalcLine c : calcs) {
-                sb.append("- ").append(c.label()).append(": ").append(c.rest()).append(" [").append(c.refId()).append("]\n");
+        if (body == null) {
+            if (clearFacts.isEmpty() && facts.isEmpty()) {
+                body = "I don't see any saved finance profile facts yet. Share a figure (like your salary, rent, or freelance income) or fill in the form so I can ground my answers in your data.";
+            } else {
+                boolean asking = q.contains("?") || q.startsWith("what") || q.startsWith("how") || q.startsWith("show");
+                StringBuilder sb = new StringBuilder();
+                sb.append(asking ? "Here is what I found in your saved profile:\n" : "Noted. Here is your current saved profile summary:\n");
+                int limit = brief ? 4 : clearFacts.size();
+                for (int i = 0; i < Math.min(limit, clearFacts.size()); i++) {
+                    FactLine f = clearFacts.get(i);
+                    sb.append("- ").append(f.label()).append(": ").append(f.valAndOrigin()).append(" [").append(f.refId()).append("]\n");
+                }
+                if (!brief && !calcs.isEmpty()) {
+                    sb.append("\nComputed totals:\n");
+                    for (CalcLine c : calcs) {
+                        sb.append("- ").append(c.label()).append(": ").append(c.rest()).append(" [").append(c.refId()).append("]\n");
+                    }
+                }
+                body = sb.toString().trim();
             }
         }
-        return sb.toString().trim();
+
+        if (clarifyQuestion != null && !clarifyQuestion.isBlank()) {
+            return body + "\n\n" + clarifyQuestion;
+        }
+        return body;
     }
 
     private static JsonNode defaultJson(ProviderRequest r, String last, boolean concise) {

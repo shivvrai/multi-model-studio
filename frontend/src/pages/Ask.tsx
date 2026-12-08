@@ -499,6 +499,17 @@ export default function Ask() {
     }
   }
 
+  async function handleConfirmVagueFact(convId: number, factId: number) {
+    try {
+      await post(`/api/finance/facts/${factId}/confirm`, {});
+      const fresh = await get<AskConversation>(`/api/finance/conversations/${convId}`);
+      setActiveConv(fresh);
+      success("Confirmed and added to exact totals");
+    } catch (e) {
+      toastError((e as Error).message);
+    }
+  }
+
   async function handleDismissSuggestion(convId: number, messageId: number, ev: MemoryEvent) {
     if (!ev.fieldKey) return;
     try {
@@ -933,6 +944,7 @@ export default function Ask() {
                           catalogue={fields.data ?? []}
                           streaming={msg.id < 0}
                           onUndo={(factId) => handleUndoMemory(activeConv.id, factId)}
+                          onConfirmVague={(factId) => handleConfirmVagueFact(activeConv.id, factId)}
                           onConfirmSuggestion={(ev) => handleConfirmSuggestion(activeConv.id, msg.id, ev)}
                           onDismissSuggestion={(ev) => handleDismissSuggestion(activeConv.id, msg.id, ev)}
                           onFieldAdded={() => {
@@ -995,6 +1007,7 @@ function AssistantMessageBubble({
   catalogue,
   streaming,
   onUndo,
+  onConfirmVague,
   onConfirmSuggestion,
   onDismissSuggestion,
   onFieldAdded,
@@ -1003,6 +1016,7 @@ function AssistantMessageBubble({
   catalogue: FinanceField[];
   streaming: boolean;
   onUndo: (factId: number) => Promise<void>;
+  onConfirmVague: (factId: number) => Promise<void>;
   onConfirmSuggestion: (ev: MemoryEvent) => Promise<void>;
   onDismissSuggestion: (ev: MemoryEvent) => Promise<void>;
   onFieldAdded: () => void;
@@ -1181,6 +1195,35 @@ function AssistantMessageBubble({
                   >
                     Ignore
                   </button>
+                </div>
+              );
+            }
+            if (ev.type === "VAGUE") {
+              return (
+                <div
+                  key={`vague-${ev.fieldKey}-${idx}`}
+                  className="inline-flex items-center gap-2 rounded-full border border-[var(--warning)]/40 bg-[var(--warning-soft)]/50 px-2.5 py-0.5 text-[11.5px] text-[var(--text)]"
+                >
+                  <AlertTriangle className="h-3 w-3 text-[var(--warning)]" />
+                  <span>{ev.summary}</span>
+                  {ev.factId && (
+                    <button
+                      type="button"
+                      onClick={() => onConfirmVague(ev.factId!)}
+                      className="font-semibold text-[var(--accent)] underline bg-transparent border-0 cursor-pointer p-0"
+                    >
+                      Confirm
+                    </button>
+                  )}
+                  {ev.factId && (
+                    <button
+                      type="button"
+                      onClick={() => onUndo(ev.factId!)}
+                      className="text-[var(--text-muted)] underline bg-transparent border-0 cursor-pointer p-0"
+                    >
+                      Remove
+                    </button>
+                  )}
                 </div>
               );
             }

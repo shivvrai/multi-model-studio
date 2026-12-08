@@ -95,6 +95,12 @@ public class FinanceController {
         return new UndoResult(true, profile.undoFact(CurrentUser.get(), id).orElse(null));
     }
 
+    @PostMapping("/facts/{id}/confirm")
+    @Operation(summary = "Confirm a VAGUE fact as CLEAR (404 if owned by another user)")
+    public FinanceFact confirmFact(@PathVariable long id) {
+        return profile.confirmFact(CurrentUser.get(), id);
+    }
+
     @PostMapping("/facts/confirm-suggestion")
     @Operation(summary = "Confirm and save a low-confidence memory suggestion chip")
     public FinanceFact confirmSuggestion(@RequestBody ConfirmSuggestionRequest req) {

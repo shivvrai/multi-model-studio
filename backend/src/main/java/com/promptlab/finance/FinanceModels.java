@@ -25,10 +25,18 @@ public final class FinanceModels {
             Long sourceMessageId,
             String quote,
             double confidence,
+            String clarity,
             String status,
             Long supersedesId,
             OffsetDateTime createdAt,
-            List<FactHistoryEntry> history) {}
+            List<FactHistoryEntry> history) {
+        public FinanceFact(long id, long userId, String fieldKey, String label, String group, FactValue value,
+                           String source, Long sourceMessageId, String quote, double confidence,
+                           String status, Long supersedesId, OffsetDateTime createdAt, List<FactHistoryEntry> history) {
+            this(id, userId, fieldKey, label, group, value, source, sourceMessageId, quote, confidence,
+                    "CLEAR", status, supersedesId, createdAt, history);
+        }
+    }
 
     public record FactHistoryEntry(long id, FactValue value, String source, OffsetDateTime createdAt, String status) {}
 
@@ -38,7 +46,12 @@ public final class FinanceModels {
     public record Citation(String refId, String kind, String label, String detail, Long factId, String fieldKey) {}
 
     public record MemoryEvent(String type, Long factId, Long previousFactId, String fieldKey, String label,
-                              String summary, Double confidence, String rawValue, String period) {}
+                              String summary, Double confidence, String rawValue, String period, String clarity) {
+        public MemoryEvent(String type, Long factId, Long previousFactId, String fieldKey, String label,
+                           String summary, Double confidence, String rawValue, String period) {
+            this(type, factId, previousFactId, fieldKey, label, summary, confidence, rawValue, period, "CLEAR");
+        }
+    }
 
     public record VerificationReport(boolean allVerified, List<String> unverifiedNumbers) {}
 

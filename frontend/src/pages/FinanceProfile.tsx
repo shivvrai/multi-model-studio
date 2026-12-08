@@ -65,6 +65,11 @@ export default function FinanceProfile() {
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
   const [busyAll, setBusyAll] = useState(false);
 
+  const vagueFacts = useMemo(
+    () => (facts.data ?? []).filter((f) => f.clarity === "VAGUE"),
+    [facts.data],
+  );
+
   const grouped = useMemo(() => {
     const map: Record<FinanceGroup, FinanceFact[]> = {
       INCOME: [],
@@ -74,6 +79,7 @@ export default function FinanceProfile() {
       OTHER: [],
     };
     for (const f of facts.data ?? []) {
+      if (f.clarity === "VAGUE") continue;
       const g = map[f.group] ? f.group : "OTHER";
       map[g].push(f);
     }
@@ -125,6 +131,16 @@ export default function FinanceProfile() {
       setEditingId(null);
       await facts.reload();
       success("Updated profile fact");
+    } catch (e) {
+      toastError((e as Error).message);
+    }
+  }
+
+  async function handleConfirm(factId: number) {
+    try {
+      await post(`/api/finance/facts/${factId}/confirm`, {});
+      await facts.reload();
+      success("Fact confirmed and added to calculations");
     } catch (e) {
       toastError((e as Error).message);
     }
@@ -306,6 +322,99 @@ export default function FinanceProfile() {
         </Card>
       ) : (
         <div className="space-y-4">
+          {vagueFacts.length > 0 && (
+            <Card className="border-[var(--warning)]/50 bg-[var(--warning-soft)]/15">
+              <CardHeader className="border-b border-[var(--warning)]/30 pb-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-[var(--warning)]" />
+                    Needs confirmation ({vagueFacts.length})
+                  </CardTitle>
+                  <SectionLabel>Approximate or conflicting chat details — excluded from exact totals until confirmed</SectionLabel>
+                </div>
+              </CardHeader>
+              <CardContent className="divide-y divide-[var(--border)] p-0">
+                {vagueFacts.map((fact) => {
+                  const isEditing = editingId === fact.id;
+                  return (
+                    <div key={fact.id} className="px-4 py-3 flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-[13.5px] text-[var(--text)]">{fact.label}</span>
+                          <Badge value="approximate" tone="warning" />
+                          <span className="text-[11.5px] text-[var(--text-muted)]">{shortDate(fact.createdAt)}</span>
+                        </div>
+                        {isEditing ? (
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <Input
+                              aria-label={`Edit ${fact.label}`}
+                              value={editVal}
+                              onChange={(e) => setEditVal(e.target.value)}
+                              className="w-52"
+                            />
+                            <NativeSelect
+                              aria-label="Edit period"
+                              value={editPeriod}
+                              onChange={(e) => setEditPeriod(e.target.value as FinancePeriod)}
+                              className="w-36"
+                            >
+                              <option value="MONTHLY">Monthly</option>
+                              <option value="ANNUAL">Annual</option>
+                              <option value="NONE">One-off / Text</option>
+                            </NativeSelect>
+                            <Button size="sm" onClick={() => handleSaveEdit(fact.id)}>
+                              <Check className="h-3.5 w-3.5" /> Save &amp; Confirm
+                            </Button>
+                            <Button size="sm" variant="ghost" onClick={() => setEditingId(null)}>
+                              <X className="h-3.5 w-3.5" /> Cancel
+                            </Button>
+                          </div>
+                        ) : (
+                          <div className="font-mono text-[15px] font-semibold tabular-nums text-[var(--text)]">
+                            ~{formatFactValue(fact.value)}
+                          </div>
+                        )}
+                        {fact.quote && !isEditing && (
+                          <div className="text-[11.5px] italic text-[var(--text-muted)]">“{fact.quote}”</div>
+                        )}
+                      </div>
+                      {!isEditing && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <Button size="sm" onClick={() => handleConfirm(fact.id)}>
+                            <Check className="h-3.5 w-3.5" /> Confirm
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setEditingId(fact.id);
+                              setEditVal(
+                                fact.value.amount !== null && fact.value.amount !== undefined
+                                  ? String(fact.value.amount)
+                                  : fact.value.text ?? "",
+                              );
+                              setEditPeriod(fact.value.period ?? "NONE");
+                            }}
+                          >
+                            <Edit3 className="h-3.5 w-3.5" /> Edit
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="text-[var(--error)]"
+                            onClick={() => handleDelete(fact.id)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          )}
+
           {GROUPS.map((grp) => {
             const list = grouped[grp.key];
             if (!list || list.length === 0) return null;

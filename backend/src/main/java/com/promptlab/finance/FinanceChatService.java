@@ -242,9 +242,12 @@ public class FinanceChatService {
             List<ChatMessage> history = buildPriorHistory(allMsgs, userTurn.messageId());
             List<String> allUserTexts = collectUserTexts(allMsgs);
 
+            String clarifyingQuestion = userTurn.isFirstFormMessage() ? null
+                    : memory.prepareClarificationQuestion(u.id(), conversationId, userTurn.content());
+
             GeneratedReply reply = callAndPersistAssistant(
                     u, conversationId, model, detail, taskSpec, activeFacts, metrics, history,
-                    userTurn.content(), allUserTexts, demo, sse);
+                    userTurn.content(), allUserTexts, clarifyingQuestion, demo, sse);
 
             boolean runMem = shouldTriggerAsyncMemory(u.id(), userTurn.content(), userTurn.isFirstFormMessage());
             if (runMem) {
@@ -308,12 +311,15 @@ public class FinanceChatService {
             List<ChatMessage> history = buildPriorHistory(allMsgs, userTurn.messageId());
             List<String> allUserTexts = collectUserTexts(allMsgs);
 
+            String clarifyingQuestion = userTurn.isFirstFormMessage() ? null
+                    : memory.prepareClarificationQuestion(u.id(), conversationId, userTurn.content());
+
             List<CompletableFuture<AskMessage>> futures = chosen.stream()
                     .map(m -> CompletableFuture.supplyAsync(() -> {
                         try {
                             GeneratedReply r = callAndPersistAssistant(
                                     u, conversationId, m, detail, taskSpec, activeFacts, metrics,
-                                    history, userTurn.content(), allUserTexts, demo, sse);
+                                    history, userTurn.content(), allUserTexts, clarifyingQuestion, demo, sse);
                             sse.send(Map.of("type", "model_done", "modelId", m.id(), "message", r.saved()));
                             return r.saved();
                         } catch (Exception ex) {
@@ -364,7 +370,7 @@ public class FinanceChatService {
                                                  ResponseDetail detail, TaskPromptSpec taskSpec,
                                                  List<FinanceFact> activeFacts, List<ComputedMetric> metrics,
                                                  List<ChatMessage> history, String question, List<String> allUserTexts,
-                                                 boolean demo, SseStreams.Session sse) {
+                                                 String clarifyingQuestion, boolean demo, SseStreams.Session sse) {
         int timeoutSec = settings.getInt(u.workspaceId(), "execution.timeout_seconds", 60);
         int workspaceMax = settings.getInt(u.workspaceId(), "execution.max_output_tokens", 4096);
         String outFmt = taskSpec.outputFormat();
@@ -373,7 +379,7 @@ public class FinanceChatService {
                 workspaceMax, thinking, ResponseDetail.REASONING_ALLOWANCE_TOKENS);
 
         FinanceContextAssembler.Assembled assembled = FinanceContextAssembler.assemble(
-                taskSpec.systemInstructions(), activeFacts, metrics, history, question, model, maxOut);
+                taskSpec.systemInstructions(), activeFacts, metrics, history, question, model, maxOut, clarifyingQuestion);
         String effectiveSystem = ResponseDetail.effectiveSystem(assembled.systemPrompt(), detail, outFmt);
 
         JsonNode activeSchema = "JSON".equalsIgnoreCase(outFmt) ? taskSpec.outputSchema() : null;

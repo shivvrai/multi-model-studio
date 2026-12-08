@@ -271,4 +271,96 @@ class FinanceAskIT extends TestSupport {
         doGet("consumer", "/api/finance/conversations/" + convId, 404);
         assertThat(doGet("writer", "/api/finance/facts", 200).size()).isEqualTo(1);
     }
+
+    @Test
+    void factQualityThirdPartyHypotheticalPastToleranceSanityCheckAndClarificationWork() throws Exception {
+        setMode("DEMO");
+        long pid = createApprovedFinancePrompt();
+        long mId = modelId("gpt-6-luna");
+
+        // Start form with gross_salary = 68,000, net_pay = 58,000
+        JsonNode started = doPost("consumer", "/api/finance/conversations", Map.of(
+                "promptId", pid, "modelId", mId, "responseDetail", "MEDIUM",
+                "values", Map.of("gross_salary", "68000", "net_pay", "58000", "question", "Hi")
+        ), 200);
+        long convId = started.path("conversation").path("id").asLong();
+
+        // 1. Third-party ("my friend earns 50 lakh") -> nothing saved
+        var rFriend = performSse("consumer", "/api/finance/conversations/" + convId + "/messages/stream",
+                Map.of("content", "my friend earns 50 lakh", "modelId", mId));
+        long mFriendId = rFriend.stream().filter(e -> "done".equals(e.path("type").asText())).findFirst().orElseThrow()
+                .path("message").path("id").asLong();
+        awaitMessageExtraction("consumer", convId, mFriendId);
+        assertThat(doGet("consumer", "/api/finance/facts", 200).size()).isEqualTo(2);
+
+        // 2. Hypothetical / wish ("I wish I earned 1 crore") -> nothing saved
+        var rWish = performSse("consumer", "/api/finance/conversations/" + convId + "/messages/stream",
+                Map.of("content", "I wish I earned 1 crore", "modelId", mId));
+        long mWishId = rWish.stream().filter(e -> "done".equals(e.path("type").asText())).findFirst().orElseThrow()
+                .path("message").path("id").asLong();
+        awaitMessageExtraction("consumer", convId, mWishId);
+        assertThat(doGet("consumer", "/api/finance/facts", 200).size()).isEqualTo(2);
+
+        // 3. Within ±5% of FORM ("my salary is around 70k" vs 68,000) -> no change, no question
+        var rApprox = performSse("consumer", "/api/finance/conversations/" + convId + "/messages/stream",
+                Map.of("content", "my salary is around 70k", "modelId", mId));
+        JsonNode mApproxDone = rApprox.stream().filter(e -> "done".equals(e.path("type").asText())).findFirst().orElseThrow()
+                .path("message");
+        assertThat(mApproxDone.path("content").asText()).doesNotContain("Did you mean to update");
+        awaitMessageExtraction("consumer", convId, mApproxDone.path("id").asLong());
+        JsonNode afterApprox = doGet("consumer", "/api/finance/facts", 200);
+        assertThat(afterApprox).allSatisfy(f -> assertThat(f.path("clarity").asText()).isEqualTo("CLEAR"));
+
+        // 4. Past tense ("my salary was 60k last year") -> current ACTIVE value unchanged
+        var rPast = performSse("consumer", "/api/finance/conversations/" + convId + "/messages/stream",
+                Map.of("content", "my salary was 60k last year", "modelId", mId));
+        long mPastId = rPast.stream().filter(e -> "done".equals(e.path("type").asText())).findFirst().orElseThrow()
+                .path("message").path("id").asLong();
+        awaitMessageExtraction("consumer", convId, mPastId);
+        for (JsonNode f : doGet("consumer", "/api/finance/facts", 200)) {
+            if ("gross_salary".equals(f.path("fieldKey").asText())) {
+                assertThat(f.path("value").path("amount").decimalValue()).isEqualByComparingTo("68000");
+            }
+        }
+
+        // 5. Real conflict without change word ("my salary is 90k") -> stays 68,000 CLEAR, adds 90,000 VAGUE + asks once
+        var rConflict = performSse("consumer", "/api/finance/conversations/" + convId + "/messages/stream",
+                Map.of("content", "my salary is 90k", "modelId", mId));
+        JsonNode mConflictDone = rConflict.stream().filter(e -> "done".equals(e.path("type").asText())).findFirst().orElseThrow()
+                .path("message");
+        assertThat(mConflictDone.path("content").asText()).contains("Did you mean to update your Gross salary");
+        awaitMessageExtraction("consumer", convId, mConflictDone.path("id").asLong());
+        // Never asks about gross_salary twice in the same chat:
+        var rConflict2 = performSse("consumer", "/api/finance/conversations/" + convId + "/messages/stream",
+                Map.of("content", "my salary is 92k", "modelId", mId));
+        assertThat(rConflict2.stream().filter(e -> "done".equals(e.path("type").asText())).findFirst().orElseThrow()
+                .path("message").path("content").asText()).doesNotContain("Did you mean to update your Gross salary");
+
+        // 6. Vague bonus ("bonus maybe 50k") -> VAGUE, excluded from yearly income totals; admin sees clear/vague counts only
+        var rVagueBonus = performSse("consumer", "/api/finance/conversations/" + convId + "/messages/stream",
+                Map.of("content", "bonus maybe 50k", "modelId", mId));
+        awaitMessageExtraction("consumer", convId,
+                rVagueBonus.stream().filter(e -> "done".equals(e.path("type").asText())).findFirst().orElseThrow().path("message").path("id").asLong());
+        // 7. 100x payslip sanity check ("my freelance income is 10 crore a month") -> never auto-saved CLEAR
+        var rExtreme = performSse("consumer", "/api/finance/conversations/" + convId + "/messages/stream",
+                Map.of("content", "my freelance income is 10 crore a month", "modelId", mId));
+        awaitMessageExtraction("consumer", convId,
+                rExtreme.stream().filter(e -> "done".equals(e.path("type").asText())).findFirst().orElseThrow().path("message").path("id").asLong());
+        for (JsonNode f : doGet("consumer", "/api/finance/facts", 200)) {
+            if ("freelance_income".equals(f.path("fieldKey").asText())) {
+                assertThat(f.path("clarity").asText()).isEqualTo("VAGUE");
+            }
+        }
+        JsonNode stats = doGet("admin", "/api/finance/admin/stats", 200);
+        assertThat(stats.path("clearFactsCount").asLong()).isGreaterThanOrEqualTo(2);
+        assertThat(stats.path("vagueFactsCount").asLong()).isGreaterThanOrEqualTo(2);
+
+        // 8. Change word ("my salary increased to 90k") -> updates CLEAR with Undo!
+        var rUpdate = performSse("consumer", "/api/finance/conversations/" + convId + "/messages/stream",
+                Map.of("content", "my salary increased to 90k", "modelId", mId));
+        JsonNode mUpdateFinal = awaitMessageExtraction("consumer", convId,
+                rUpdate.stream().filter(e -> "done".equals(e.path("type").asText())).findFirst().orElseThrow().path("message").path("id").asLong());
+        assertThat(mUpdateFinal.path("memoryEvents")).anyMatch(me ->
+                "SAVED".equals(me.path("type").asText()) && "gross_salary".equals(me.path("fieldKey").asText()));
+    }
 }

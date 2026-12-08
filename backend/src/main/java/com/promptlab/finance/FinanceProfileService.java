@@ -126,15 +126,15 @@ public class FinanceProfileService {
         Map<String, FinanceField> fmap = fieldMap();
         List<FinanceFact> active = jdbc.sql("""
                 SELECT id, user_id, field_key, value::text AS val, source, source_message_id, quote, confidence,
-                       status, supersedes_id, created_at
+                       clarity, status, supersedes_id, created_at
                 FROM finance_facts
                 WHERE user_id = ? AND status = 'ACTIVE'
-                ORDER BY id""")
+                ORDER BY clarity ASC, id ASC""")
                 .param(userId)
                 .query((rs, i) -> mapFact(rs.getLong("id"), rs.getLong("user_id"), rs.getString("field_key"),
                         fmap, rs.getString("val"), rs.getString("source"),
                         (Long) rs.getObject("source_message_id"), rs.getString("quote"),
-                        rs.getDouble("confidence"), rs.getString("status"),
+                        rs.getDouble("confidence"), rs.getString("clarity"), rs.getString("status"),
                         (Long) rs.getObject("supersedes_id"), rs.getObject("created_at", OffsetDateTime.class),
                         List.of()))
                 .list();
@@ -162,7 +162,7 @@ public class FinanceProfileService {
 
         return active.stream()
                 .map(f -> new FinanceFact(f.id(), f.userId(), f.fieldKey(), f.label(), f.group(), f.value(),
-                        f.source(), f.sourceMessageId(), f.quote(), f.confidence(), f.status(),
+                        f.source(), f.sourceMessageId(), f.quote(), f.confidence(), f.clarity(), f.status(),
                         f.supersedesId(), f.createdAt(), historyByKey.getOrDefault(f.fieldKey(), List.of())))
                 .toList();
     }
@@ -175,14 +175,14 @@ public class FinanceProfileService {
         Map<String, FinanceField> fmap = fieldMap();
         FinanceFact fact = jdbc.sql("""
                 SELECT id, user_id, field_key, value::text AS val, source, source_message_id, quote, confidence,
-                       status, supersedes_id, created_at
+                       clarity, status, supersedes_id, created_at
                 FROM finance_facts
                 WHERE id = ? AND user_id = ? AND status <> 'DELETED'""")
                 .param(factId).param(userId)
                 .query((rs, i) -> mapFact(rs.getLong("id"), rs.getLong("user_id"), rs.getString("field_key"),
                         fmap, rs.getString("val"), rs.getString("source"),
                         (Long) rs.getObject("source_message_id"), rs.getString("quote"),
-                        rs.getDouble("confidence"), rs.getString("status"),
+                        rs.getDouble("confidence"), rs.getString("clarity"), rs.getString("status"),
                         (Long) rs.getObject("supersedes_id"), rs.getObject("created_at", OffsetDateTime.class),
                         List.of()))
                 .optional()
@@ -201,7 +201,7 @@ public class FinanceProfileService {
                         rs.getString("status")))
                 .list();
         return new FinanceFact(fact.id(), fact.userId(), fact.fieldKey(), fact.label(), fact.group(), fact.value(),
-                fact.source(), fact.sourceMessageId(), fact.quote(), fact.confidence(), fact.status(),
+                fact.source(), fact.sourceMessageId(), fact.quote(), fact.confidence(), fact.clarity(), fact.status(),
                 fact.supersedesId(), fact.createdAt(), history);
     }
 
@@ -209,7 +209,13 @@ public class FinanceProfileService {
 
     public UpsertOutcome upsertFact(long userId, long workspaceId, String rawKey, FactValue candidate,
                                     String source, Long sourceMessageId, String rawQuote, double confidence) {
+        return upsertFact(userId, workspaceId, rawKey, candidate, source, sourceMessageId, rawQuote, confidence, "CLEAR");
+    }
+
+    public UpsertOutcome upsertFact(long userId, long workspaceId, String rawKey, FactValue candidate,
+                                    String source, Long sourceMessageId, String rawQuote, double confidence, String rawClarity) {
         String key = normalizeFieldKey(rawKey);
+        String clarity = "VAGUE".equalsIgnoreCase(rawClarity) ? "VAGUE" : "CLEAR";
         Map<String, FinanceField> fmap = fieldMap();
         if (!key.startsWith("custom.") && !fmap.containsKey(key)) {
             throw ApiException.badRequest("Unknown finance field '" + key + "'");
@@ -226,42 +232,93 @@ public class FinanceProfileService {
         String finalQuote = cleanQuote;
 
         return Objects.requireNonNull(tx.execute(status -> {
-            FinanceFact existing = jdbc.sql("""
+            FinanceFact existingSameClarity = jdbc.sql("""
                     SELECT id, user_id, field_key, value::text AS val, source, source_message_id, quote, confidence,
-                           status, supersedes_id, created_at
+                           clarity, status, supersedes_id, created_at
                     FROM finance_facts
-                    WHERE user_id = ? AND field_key = ? AND status = 'ACTIVE'
+                    WHERE user_id = ? AND field_key = ? AND status = 'ACTIVE' AND clarity = ?
+                    ORDER BY id DESC LIMIT 1
                     FOR UPDATE""")
-                    .param(userId).param(key)
+                    .param(userId).param(key).param(clarity)
                     .query((rs, i) -> mapFact(rs.getLong("id"), rs.getLong("user_id"), rs.getString("field_key"),
                             fmap, rs.getString("val"), rs.getString("source"),
                             (Long) rs.getObject("source_message_id"), rs.getString("quote"),
-                            rs.getDouble("confidence"), rs.getString("status"),
+                            rs.getDouble("confidence"), rs.getString("clarity"), rs.getString("status"),
                             (Long) rs.getObject("supersedes_id"), rs.getObject("created_at", OffsetDateTime.class),
                             List.of()))
                     .optional().orElse(null);
 
-            FinanceExtractor.ReconcileOutcome rec = FinanceExtractor.reconcile(existing, cleanValue);
+            FinanceExtractor.ReconcileOutcome rec = FinanceExtractor.reconcile(existingSameClarity, cleanValue);
             if (rec == FinanceExtractor.ReconcileOutcome.SKIP) {
-                return new UpsertOutcome(FinanceExtractor.ReconcileOutcome.SKIP, existing, null);
+                return new UpsertOutcome(FinanceExtractor.ReconcileOutcome.SKIP, existingSameClarity, null);
             }
             Long prevId = null;
-            if (existing != null) {
-                prevId = existing.id();
+            if (existingSameClarity != null) {
+                prevId = existingSameClarity.id();
                 jdbc.sql("UPDATE finance_facts SET status = 'SUPERSEDED' WHERE id = ?").param(prevId).update();
+            }
+            if ("CLEAR".equals(clarity)) {
+                // Saving/confirming a CLEAR fact supersedes any pending VAGUE fact for the same key
+                jdbc.sql("UPDATE finance_facts SET status = 'SUPERSEDED' WHERE user_id = ? AND field_key = ? AND status = 'ACTIVE' AND clarity = 'VAGUE'")
+                        .param(userId).param(key).update();
             }
             long newId = jdbc.sql("""
                     INSERT INTO finance_facts
-                        (workspace_id, user_id, field_key, value, source, source_message_id, quote, confidence, status, supersedes_id)
-                    VALUES (?,?,?,?,?,?,?,?,'ACTIVE',?) RETURNING id""")
+                        (workspace_id, user_id, field_key, value, source, source_message_id, quote, confidence, clarity, status, supersedes_id)
+                    VALUES (?,?,?,?,?,?,?,?,?,'ACTIVE',?) RETURNING id""")
                     .param(workspaceId).param(userId).param(key).param(Jsons.jsonb(cleanValue))
                     .param(src).param(sourceMessageId).param(finalQuote)
                     .param(BigDecimal.valueOf(Math.max(0.0, Math.min(1.0, confidence))))
+                    .param(clarity)
                     .param(prevId)
                     .query(Long.class).single();
             FinanceFact saved = requireOwnedFact(userId, newId, true);
             return new UpsertOutcome(rec, saved, prevId);
         }));
+    }
+
+    /** Records a past historical value without modifying the user's current ACTIVE fact. */
+    public void recordPastHistoryFact(long userId, long workspaceId, String rawKey, FactValue candidate,
+                                      Long sourceMessageId, String rawQuote, double confidence) {
+        String key = normalizeFieldKey(rawKey);
+        Map<String, FinanceField> fmap = fieldMap();
+        if (!key.startsWith("custom.") && !fmap.containsKey(key)) return;
+        if (FinanceSafetyFilter.containsSecret(rawQuote)) return;
+        FactValue cleanValue = sanitizeFactValue(candidate, fmap.get(key));
+        String cleanQuote = rawQuote == null ? null : FinanceSafetyFilter.maskSensitiveIds(rawQuote.replaceAll("\\s+", " ").trim());
+        if (cleanQuote != null && cleanQuote.length() > 200) cleanQuote = cleanQuote.substring(0, 197) + "...";
+        jdbc.sql("""
+                INSERT INTO finance_facts
+                    (workspace_id, user_id, field_key, value, source, source_message_id, quote, confidence, clarity, status, supersedes_id)
+                VALUES (?,?,?,?,'CHAT',?,?,?, 'CLEAR', 'SUPERSEDED', NULL)""")
+                .param(workspaceId).param(userId).param(key).param(Jsons.jsonb(cleanValue))
+                .param(sourceMessageId).param(cleanQuote)
+                .param(BigDecimal.valueOf(Math.max(0.0, Math.min(1.0, confidence))))
+                .update();
+    }
+
+    /** Promotes a VAGUE / unconfirmed fact to ACTIVE + CLEAR, superseding any earlier conflicting CLEAR fact. */
+    public FinanceFact confirmFact(AuthUser u, long factId) {
+        return tx.execute(status -> {
+            FinanceFact vague = requireOwnedFact(u.id(), factId, true);
+            if ("CLEAR".equalsIgnoreCase(vague.clarity())) {
+                return vague;
+            }
+            Long prevClearId = jdbc.sql("""
+                    SELECT id FROM finance_facts
+                    WHERE user_id = ? AND field_key = ? AND status = 'ACTIVE' AND clarity = 'CLEAR' AND id <> ?
+                    FOR UPDATE""")
+                    .param(u.id()).param(vague.fieldKey()).param(factId)
+                    .query(Long.class).optional().orElse(null);
+            if (prevClearId != null) {
+                jdbc.sql("UPDATE finance_facts SET status = 'SUPERSEDED' WHERE id = ?").param(prevClearId).update();
+            }
+            jdbc.sql("UPDATE finance_facts SET clarity = 'CLEAR', supersedes_id = ? WHERE id = ? AND user_id = ?")
+                    .param(prevClearId).param(factId).param(u.id()).update();
+            markMessageMemoryEventStatus(u.id(), factId, "SAVED",
+                    "Saved: " + vague.label() + " " + FinanceParser.formatValue(vague.value()));
+            return requireOwnedFact(u.id(), factId, true);
+        });
     }
 
     public FinanceFact addManualFact(AuthUser u, String fieldKey, String rawValue, String period) {
@@ -321,7 +378,7 @@ public class FinanceProfileService {
                     restored = Optional.of(requireOwnedFact(u.id(), row.supersedesId()));
                 }
             }
-            markMessageMemoryEventStatus(u.id(), factId, "UNDONE");
+            markMessageMemoryEventStatus(u.id(), factId, "UNDONE", "Undone");
             return restored;
         });
     }
@@ -355,14 +412,19 @@ public class FinanceProfileService {
 
     // ------------------------------------------------------------------ Admin aggregate-only stats
 
-    public record AdminFinanceStats(long usersWithFacts, long activeFactsCount, long askConversationsCount,
-                                    long askMessagesCount, long extractionUsageCalls, long askChatUsageCalls) {}
+    public record AdminFinanceStats(long usersWithFacts, long activeFactsCount, long clearFactsCount, long vagueFactsCount,
+                                    long askConversationsCount, long askMessagesCount,
+                                    long extractionUsageCalls, long askChatUsageCalls) {}
 
     @PreAuthorize("hasAnyRole('ADMIN','ANALYST')")
     public AdminFinanceStats adminStats(AuthUser u) {
         long users = jdbc.sql("SELECT COUNT(DISTINCT user_id) FROM finance_facts WHERE workspace_id = ? AND status = 'ACTIVE'")
                 .param(u.workspaceId()).query(Long.class).single();
         long facts = jdbc.sql("SELECT COUNT(*) FROM finance_facts WHERE workspace_id = ? AND status = 'ACTIVE'")
+                .param(u.workspaceId()).query(Long.class).single();
+        long clearFacts = jdbc.sql("SELECT COUNT(*) FROM finance_facts WHERE workspace_id = ? AND status = 'ACTIVE' AND clarity = 'CLEAR'")
+                .param(u.workspaceId()).query(Long.class).single();
+        long vagueFacts = jdbc.sql("SELECT COUNT(*) FROM finance_facts WHERE workspace_id = ? AND status = 'ACTIVE' AND clarity = 'VAGUE'")
                 .param(u.workspaceId()).query(Long.class).single();
         long convs = jdbc.sql("SELECT COUNT(*) FROM ask_conversations WHERE workspace_id = ?")
                 .param(u.workspaceId()).query(Long.class).single();
@@ -372,12 +434,12 @@ public class FinanceProfileService {
                 .param(u.workspaceId()).query(Long.class).single();
         long askChat = jdbc.sql("SELECT COUNT(*) FROM usage_records WHERE ask_message_id IS NOT NULL AND user_id IN (SELECT id FROM users WHERE workspace_id = ?)")
                 .param(u.workspaceId()).query(Long.class).single();
-        return new AdminFinanceStats(users, facts, convs, msgs, ext, askChat);
+        return new AdminFinanceStats(users, facts, clearFacts, vagueFacts, convs, msgs, ext, askChat);
     }
 
     // ------------------------------------------------------------------ Helpers
 
-    private void markMessageMemoryEventStatus(long userId, long factId, String newType) {
+    private void markMessageMemoryEventStatus(long userId, long factId, String newType, String summaryText) {
         List<Map.Entry<Long, List<MemoryEvent>>> rows = jdbc.sql("""
                 SELECT am.id, am.memory_events::text AS events
                 FROM ask_messages am
@@ -390,9 +452,10 @@ public class FinanceProfileService {
             boolean changed = false;
             List<MemoryEvent> updated = new ArrayList<>();
             for (MemoryEvent e : entry.getValue()) {
-                if (Objects.equals(e.factId(), factId) && "SAVED".equals(e.type())) {
+                if (Objects.equals(e.factId(), factId) && ("SAVED".equals(e.type()) || "VAGUE".equals(e.type()))) {
                     updated.add(new MemoryEvent(newType, e.factId(), e.previousFactId(), e.fieldKey(), e.label(),
-                            "Undone", e.confidence(), e.rawValue(), e.period()));
+                            summaryText, e.confidence(), e.rawValue(), e.period(),
+                            "SAVED".equals(newType) ? "CLEAR" : e.clarity()));
                     changed = true;
                 } else {
                     updated.add(e);
@@ -419,7 +482,7 @@ public class FinanceProfileService {
         for (MemoryEvent e : events) {
             if ("SUGGESTED".equals(e.type()) && fieldKey.equals(e.fieldKey())) {
                 updated.add(new MemoryEvent(newType, factId, prevId, e.fieldKey(), e.label(),
-                        summaryOverride != null ? summaryOverride : e.summary(), e.confidence(), e.rawValue(), e.period()));
+                        summaryOverride != null ? summaryOverride : e.summary(), e.confidence(), e.rawValue(), e.period(), "CLEAR"));
             } else {
                 updated.add(e);
             }
@@ -438,13 +501,13 @@ public class FinanceProfileService {
 
     private static FinanceFact mapFact(long id, long userId, String key, Map<String, FinanceField> fmap,
                                        String rawVal, String source, Long srcMsgId, String quote,
-                                       double conf, String status, Long supersedesId, OffsetDateTime createdAt,
+                                       double conf, String clarity, String status, Long supersedesId, OffsetDateTime createdAt,
                                        List<FactHistoryEntry> history) {
         FinanceField def = fmap.get(key);
         String label = def != null ? def.label() : humanizeCustomKey(key);
         String group = def != null ? def.group() : "OTHER";
         return new FinanceFact(id, userId, key, label, group, parseFactValueJson(rawVal), source, srcMsgId,
-                quote, conf, status, supersedesId, createdAt, history);
+                quote, conf, clarity == null ? "CLEAR" : clarity, status, supersedesId, createdAt, history);
     }
 
     public static FactValue parseFactValueJson(String raw) {

@@ -786,6 +786,7 @@ export interface FinanceFact {
   sourceMessageId: number | null;
   quote: string | null;
   confidence: number;
+  clarity?: "CLEAR" | "VAGUE";
   status: "ACTIVE" | "SUPERSEDED" | "DELETED";
   supersedesId: number | null;
   createdAt: string;
@@ -807,7 +808,7 @@ export interface Citation {
 }
 
 export interface MemoryEvent {
-  type: "SAVED" | "SUGGESTED" | "SAFETY_SKIP" | "UNDONE" | "DISMISSED";
+  type: "SAVED" | "SUGGESTED" | "VAGUE" | "SAFETY_SKIP" | "UNDONE" | "DISMISSED";
   factId: number | null;
   previousFactId: number | null;
   fieldKey: string | null;
@@ -816,6 +817,7 @@ export interface MemoryEvent {
   confidence: number | null;
   rawValue: string | null;
   period: string | null;
+  clarity?: "CLEAR" | "VAGUE";
 }
 
 export interface VerificationReport {

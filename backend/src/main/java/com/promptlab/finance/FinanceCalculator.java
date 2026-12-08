@@ -17,7 +17,13 @@ public final class FinanceCalculator {
                                                                 Map<String, FinanceModels.FinanceField> fieldMap) {
         if (activeFacts == null || activeFacts.isEmpty()) return List.of();
         Map<String, FinanceModels.FinanceFact> byKey = new LinkedHashMap<>();
-        for (FinanceModels.FinanceFact f : activeFacts) byKey.put(f.fieldKey(), f);
+        // Never include VAGUE / unconfirmed facts in exact BigDecimal totals
+        for (FinanceModels.FinanceFact f : activeFacts) {
+            if ("CLEAR".equalsIgnoreCase(f.clarity())) {
+                byKey.put(f.fieldKey(), f);
+            }
+        }
+        if (byKey.isEmpty()) return List.of();
 
         List<FinanceModels.ComputedMetric> metrics = new ArrayList<>();
         int idx = 1;

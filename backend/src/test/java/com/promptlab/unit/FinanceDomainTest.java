@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -77,7 +78,7 @@ class FinanceDomainTest {
     }
 
     @Test
-    void extractorSkipsNoiseAndExtractsStructuredAndCustomFacts() {
+    void extractorSkipsNoiseThirdPartyHypotheticalsAndCapturesQualityCues() {
         assertThat(FinanceExtractor.shouldRunExtractor("hello there, thanks!", CATALOGUE)).isFalse();
         assertThat(FinanceExtractor.shouldRunExtractor("I also earn 20k a month freelancing", CATALOGUE)).isTrue();
 
@@ -87,17 +88,35 @@ class FinanceDomainTest {
             assertThat(c.value().amount()).isEqualByComparingTo("20000");
             assertThat(c.value().period()).isEqualTo("MONTHLY");
             assertThat(c.confidence()).isGreaterThanOrEqualTo(0.8);
+            assertThat(c.clarity()).isEqualTo(FinanceExtractor.Clarity.CLEAR);
         });
 
-        var hedged = FinanceExtractor.extractDeterministic("Maybe my bonus is around 50k", CATALOGUE);
+        var hedged = FinanceExtractor.extractDeterministic("bonus maybe 50k", CATALOGUE);
         assertThat(hedged).singleElement().satisfies(c -> {
             assertThat(c.fieldKey()).isEqualTo("bonus");
             assertThat(c.confidence()).isLessThan(0.8);
+            assertThat(c.clarity()).isEqualTo(FinanceExtractor.Clarity.VAGUE);
         });
 
         var custom = FinanceExtractor.extractDeterministic("I have 2 kids and planning to buy a car; on new regime", CATALOGUE);
         assertThat(custom).extracting(FinanceExtractor.Candidate::fieldKey)
                 .contains("custom.dependents", "custom.planned_purchase", "tax_regime");
+
+        // 6b quality rules
+        assertThat(FinanceExtractor.extractDeterministic("my friend earns 50 lakh", CATALOGUE)).isEmpty();
+        assertThat(FinanceExtractor.extractDeterministic("I wish I earned 1 crore", CATALOGUE)).isEmpty();
+        assertThat(FinanceExtractor.extractDeterministic("my salary was 60k last year", CATALOGUE))
+                .singleElement().satisfies(c -> assertThat(c.tense()).isEqualTo(FinanceExtractor.Tense.PAST));
+        assertThat(FinanceExtractor.extractDeterministic("my salary increased to 90k", CATALOGUE))
+                .singleElement().satisfies(c -> {
+                    assertThat(c.fieldKey()).isEqualTo("gross_salary");
+                    assertThat(c.hasChangeWord()).isTrue();
+                    assertThat(c.clarity()).isEqualTo(FinanceExtractor.Clarity.CLEAR);
+                });
+        assertThat(FinanceExtractor.withinTolerancePercent(
+                new FactValue(new BigDecimal("70000"), "INR", "MONTHLY", "70k"),
+                new FactValue(new BigDecimal("68000"), "INR", "MONTHLY", "68,000"),
+                "MONTHLY", 0.05)).isTrue();
     }
 
     @Test
@@ -128,7 +147,7 @@ class FinanceDomainTest {
     }
 
     @Test
-    void calculatorUsesBigDecimalAndMatchesNetPayAndIncome() {
+    void calculatorUsesBigDecimalMatchesNetPayAndExcludesVagueFacts() {
         OffsetDateTime now = OffsetDateTime.now();
         List<FinanceFact> facts = List.of(
                 new FinanceFact(1L, 5L, "gross_salary", "Gross salary", "INCOME",
@@ -144,14 +163,19 @@ class FinanceDomainTest {
         );
         List<ComputedMetric> metrics = FinanceCalculator.computeAll(facts, FIELD_MAP);
         assertThat(metrics).extracting(ComputedMetric::id).containsExactly("C1", "C2", "C3");
-        // (150k + 20k) * 12 = 20,40,000
         assertThat(metrics.get(0).annualAmount()).isEqualByComparingTo("2040000.00");
         assertThat(metrics.get(0).monthlyAmount()).isEqualByComparingTo("170000.00");
-        // Deductions (12k + 18k) * 12 = 3,60,000
         assertThat(metrics.get(1).annualAmount()).isEqualByComparingTo("360000.00");
-        // Net check: 150k - 30k = 120k matches net_pay
         assertThat(metrics.get(2).monthlyAmount()).isEqualByComparingTo("120000.00");
         assertThat(metrics.get(2).note()).contains("Matches reported net pay");
+
+        // Exclude VAGUE facts from exact BigDecimal totals
+        FinanceFact vagueBonus = new FinanceFact(6L, 5L, "bonus", "Bonus", "INCOME",
+                new FactValue(new BigDecimal("50000"), "INR", "ANNUAL", "50k"), "CHAT", 10L, null, 0.72, "VAGUE", "ACTIVE", null, now, List.of());
+        List<FinanceFact> mixed = new ArrayList<>(facts);
+        mixed.add(vagueBonus);
+        assertThat(FinanceCalculator.computeAll(mixed, FIELD_MAP).get(0).annualAmount())
+                .isEqualByComparingTo("2040000.00");
     }
 
     @Test
@@ -208,7 +232,6 @@ class FinanceDomainTest {
                 Set.of(),
                 Map.of("net_pay", "₹1,20,000/month"));
         assertThat(ok.missing()).isEmpty();
-        // Single-pass ensures {{profile.secret}} inside variable value is NOT re-expanded
         assertThat(ok.text()).isEqualTo("User net pay: ₹1,20,000/month at Acme {{profile.secret}}");
         assertThat(TemplateEngine.profileKeysIn("Hi {{profile.net_pay}} {{x}}")).containsExactly("net_pay");
         assertThat(TemplateEngine.variablesIn("Hi {{profile.net_pay}} {{x}}")).containsExactly("x");
