@@ -498,6 +498,22 @@ public class CompareChatService {
         return toReply(reply(turnId, modelId), new HashMap<>(), u.id());
     }
 
+    /**
+     * Asks a currently active model in the session to answer a past turn it did not participate in originally.
+     * Existing replies for other models on that turn remain untouched.
+     */
+    public Reply askModelForTurn(AuthUser u, long turnId, long modelId) {
+        TurnRow t = requireOwnedTurn(u, turnId);
+        Session s = requireOwned(u, t.sessionId());
+        if (s.archived()) throw ApiException.badRequest("This comparison is archived");
+        if (t.isManual()) throw ApiException.badRequest("Manual golden entries do not generate model answers");
+        if (!s.modelIds().contains(modelId)) throw ApiException.badRequest("Add this model to the comparison first");
+        models.requireUsable(modelId);
+        jdbc.sql("INSERT INTO arena_replies (turn_id, model_id) VALUES (?, ?) ON CONFLICT (turn_id, model_id) DO NOTHING")
+                .param(turnId).param(modelId).update();
+        return answer(u, turnId, modelId, true);
+    }
+
     private void fail(long replyId, String error, Integer latency, boolean demo) {
         jdbc.sql("""
                 UPDATE arena_replies SET status = 'FAILED', content = '', error_message = ?, latency_ms = ?, is_demo = ?,

@@ -425,6 +425,7 @@ function Session({
   const [commentReplyId, setCommentReplyId] = useState<number | null>(null);
   const [commentDraft, setCommentDraft] = useState("");
   const [savingComment, setSavingComment] = useState(false);
+  const [askingKey, setAskingKey] = useState<string | null>(null);
 
   // Per-turn "My Answer" inline edit state (in the extra window)
   const [editingTurnId, setEditingTurnId] = useState<number | null>(null);
@@ -456,10 +457,31 @@ function Session({
   const updateTurn = (t: CompareTurn) => setTurns((ts) => ts.map((x) => (x.id === t.id ? t : x)));
   const updateReply = (r: CompareReply) =>
     setTurns((ts) =>
-      ts.map((t) =>
-        t.id === r.turnId ? { ...t, replies: t.replies.map((x) => (x.modelId === r.modelId ? r : x)) } : t
-      )
+      ts.map((t) => {
+        if (t.id !== r.turnId) return t;
+        const exists = t.replies.some((x) => x.modelId === r.modelId);
+        return {
+          ...t,
+          replies: exists ? t.replies.map((x) => (x.modelId === r.modelId ? r : x)) : [...t.replies, r],
+        };
+      })
     );
+
+  async function askModelForTurn(turnId: number, modelId: number) {
+    const k = `${turnId}-${modelId}`;
+    setAskingKey(k);
+    setErr(null);
+    try {
+      const r = await post<CompareReply>(`/api/compare-chats/turns/${turnId}/ask-model/${modelId}`);
+      updateReply(r);
+      setStatsTick((x) => x + 1);
+      toast.success(`Asked ${r.modelDisplayName}`);
+    } catch (e) {
+      setErr(e);
+    } finally {
+      setAskingKey((prev) => (prev === k ? null : prev));
+    }
+  }
 
   async function runAnswer(turnId: number, modelId: number, retry: boolean): Promise<CompareReply | null> {
     if (retry) {
@@ -607,8 +629,358 @@ function Session({
 
   const { session, models, judgeModel } = d.data;
   const usable = allModels.filter((m) => m.usable);
+  const availableToAdd = usable.filter((u) => !session.modelIds.includes(u.id));
+  const activeIdSet = new Set(models.map((m) => m.id));
+  const historicalMap = new Map<number, { modelId: number; providerCode: string; modelIdentifier: string; displayName: string }>();
+  for (const t of turns) {
+    for (const r of t.replies) {
+      if (!activeIdSet.has(r.modelId) && !historicalMap.has(r.modelId)) {
+        historicalMap.set(r.modelId, {
+          modelId: r.modelId,
+          providerCode: r.providerCode,
+          modelIdentifier: r.modelIdentifier,
+          displayName: r.modelDisplayName,
+        });
+      }
+    }
+  }
+  const historicalModels = Array.from(historicalMap.values());
   const windowCount = models.length + (showMyWindow ? 1 : 0);
   const gridCols = `repeat(${windowCount}, minmax(290px, 1fr))`;
+
+  const renderReplyCard = (t: CompareTurn, r: CompareReply, historical = false) => {
+    const isBest = t.bestModelId === r.modelId;
+    const isJudgeBest = t.judgeBestModelId === r.modelId;
+    const isEditing = editingReplyId === r.id;
+    const copyId = `r-${r.id}`;
+
+    return (
+      <div
+        key={`${t.id}-${r.id}`}
+        className={cn(
+          "space-y-2.5 rounded-[8px] border p-3 transition-colors",
+          isBest
+            ? "border-[var(--accent)] bg-[var(--accent-soft)]/35"
+            : r.status === "FAILED"
+              ? "border-[var(--error)]/40 bg-[var(--error-soft)]/35"
+              : "border-[var(--border)] bg-[var(--panel)]"
+        )}
+      >
+        {/* Prompt pill */}
+        <div className="flex justify-end">
+          <div className="max-w-[92%] rounded-[6px] border border-[var(--border)] bg-[var(--panel-subtle)] px-2.5 py-1.5 text-[12.5px] text-[var(--text)]">
+            {t.question}
+          </div>
+        </div>
+
+        {/* Model header + badges + score bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text)]">
+            <ProviderDot
+              providerCode={r.providerCode}
+              identifier={r.modelIdentifier}
+              displayName={r.modelDisplayName}
+            />
+            <span className="truncate">{r.modelDisplayName}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {historical && <UiBadge tone="muted">Previous model</UiBadge>}
+            {r.demo && <Badge value="DEMO" />}
+            {r.edited && <Badge value="EDITED" tone="warn" title="Edited in compare mode" />}
+            {r.judgeScore !== null && (
+              <span
+                title={r.judgeReason ?? ""}
+                className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--border)] bg-[var(--panel-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text)]"
+              >
+                <span className="h-1 w-8 overflow-hidden rounded-full bg-[var(--border)]">
+                  <span
+                    className={cn(
+                      "block h-full rounded-full",
+                      r.judgeScore >= 4
+                        ? "bg-[var(--success)]"
+                        : r.judgeScore >= 3
+                          ? "bg-[var(--warning)]"
+                          : "bg-[var(--error)]"
+                    )}
+                    style={{ width: `${Math.min(100, (r.judgeScore / 5) * 100)}%` }}
+                  />
+                </span>
+                <span>{r.judgeScore}/5</span>
+              </span>
+            )}
+            {isJudgeBest && (
+              <UiBadge tone="neutral">
+                <Scale className="h-2.5 w-2.5" />
+                Judge pick
+              </UiBadge>
+            )}
+            {isBest && (
+              <UiBadge tone="accent">
+                <Star className="h-2.5 w-2.5 fill-current" />
+                Best
+              </UiBadge>
+            )}
+          </div>
+        </div>
+
+        {showColumnMeta && (
+          <div className="font-mono text-[11px] text-[var(--text-muted)]">{r.modelIdentifier}</div>
+        )}
+
+        {r.status === "RUNNING" && (
+          <div className="py-2">
+            <Spinner label="Generating…" />
+          </div>
+        )}
+
+        {r.status === "FAILED" && (
+          <Alert tone="error" className="space-y-2">
+            <div>{r.errorMessage}</div>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={session.archived}
+              onClick={() => void runAnswer(t.id, r.modelId, true)}
+            >
+              <RotateCcw className="h-3 w-3" />
+              Retry this model
+            </Button>
+          </Alert>
+        )}
+
+        {r.status === "COMPLETE" && !isEditing && (
+          <div className="text-[13px] leading-relaxed text-[var(--text)]">
+            <Markdown text={r.content} />
+          </div>
+        )}
+
+        {r.status === "COMPLETE" && isEditing && (
+          <div className="space-y-2">
+            <Textarea
+              rows={5}
+              value={replyDraft}
+              onChange={(e) => setReplyDraft(e.target.value)}
+            />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="sm"
+                disabled={savingReply || !replyDraft.trim()}
+                onClick={() => void saveEditedReply(r, replyDraft, false)}
+              >
+                {savingReply ? "Saving…" : "Save edit"}
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setEditingReplyId(null)}>
+                Cancel
+              </Button>
+              {r.edited && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={savingReply}
+                  onClick={() => void saveEditedReply(r, "", true)}
+                >
+                  Reset original
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {r.judgeReason && (
+          <div className="border-l-2 border-[var(--border-strong)] pl-2.5 text-[12px] text-[var(--text-muted)]">
+            <span className="font-medium text-[var(--text)]">Judge:</span> {r.judgeReason}
+          </div>
+        )}
+
+        {r.status === "COMPLETE" && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2">
+            <div className="flex flex-wrap items-center gap-1">
+              <Button
+                size="icon"
+                variant="ghost"
+                className="h-7 w-7"
+                title="Copy response"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(r.content);
+                  setCopiedKey(copyId);
+                  toast.info("Copied reply");
+                  setTimeout(() => setCopiedKey((p) => (p === copyId ? null : p)), 1200);
+                }}
+              >
+                {copiedKey === copyId ? (
+                  <Check className="h-3.5 w-3.5 text-[var(--success)]" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+              </Button>
+
+              <Button
+                size="icon"
+                variant="ghost"
+                disabled={session.archived}
+                className={cn("h-7 w-7", isEditing && "bg-[var(--accent-soft)] text-[var(--accent)]")}
+                title="Edit this response"
+                onClick={() => {
+                  setEditingReplyId(r.id);
+                  setReplyDraft(r.content);
+                }}
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </Button>
+
+              <Button
+                size="icon"
+                variant="ghost"
+                disabled={session.archived}
+                className={cn(
+                  "h-7 w-7",
+                  r.userRating === 1 && "bg-[var(--success-soft)] text-[var(--success)]"
+                )}
+                title="Thumbs up"
+                onClick={() => {
+                  if (commentReplyId === r.id) setCommentReplyId(null);
+                  void rateReply(r, r.userRating === 1 ? 0 : 1, null);
+                }}
+              >
+                <ThumbsUp className="h-3.5 w-3.5" />
+              </Button>
+
+              <Button
+                size="icon"
+                variant="ghost"
+                disabled={session.archived}
+                className={cn(
+                  "h-7 w-7",
+                  r.userRating === -1 && "bg-[var(--error-soft)] text-[var(--error)]"
+                )}
+                title="Thumbs down"
+                onClick={() => {
+                  if (r.userRating === -1) {
+                    if (commentReplyId === r.id) setCommentReplyId(null);
+                    void rateReply(r, 0, null);
+                  } else {
+                    setCommentReplyId(r.id);
+                    setCommentDraft(r.userComment ?? "");
+                    void rateReply(r, -1, r.userComment ?? null);
+                  }
+                }}
+              >
+                <ThumbsDown className="h-3.5 w-3.5" />
+              </Button>
+
+              <Button
+                size="sm"
+                variant={isBest ? "default" : "outline"}
+                disabled={session.archived}
+                className="h-7 px-2 text-[11.5px]"
+                title="Add or remove this answer in your golden set"
+                onClick={() => void markBest(t.id, isBest ? null : r.modelId)}
+              >
+                <Star className={cn("h-3 w-3", isBest && "fill-current")} />
+                {isBest ? "In golden" : "Add to golden"}
+              </Button>
+
+              <Button
+                size="icon"
+                variant="ghost"
+                className="h-7 w-7"
+                title="Download response"
+                onClick={() =>
+                  download(
+                    `${r.modelDisplayName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-turn-${t.id}.md`,
+                    r.content,
+                    "text/markdown"
+                  )
+                }
+              >
+                <Download className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+              <span>{r.latencyMs !== null ? `${fmtNum(r.latencyMs)} ms` : "—"}</span>
+              {showColumnMeta && <span>{usageLine(r.usage)}</span>}
+              {r.usage?.totalCost !== null && r.usage?.totalCost !== undefined && (
+                <span>{fmtUsd(r.usage.totalCost)}</span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {r.status === "COMPLETE" && r.userRating === -1 && commentReplyId === r.id && (
+          <div className="space-y-1.5 rounded-[6px] border border-[var(--border)] bg-[var(--panel-subtle)] p-2">
+            <Textarea
+              rows={2}
+              maxLength={500}
+              disabled={session.archived || savingComment}
+              value={commentDraft}
+              onChange={(e) => setCommentDraft(e.target.value.slice(0, 500))}
+              placeholder="What went wrong or could be improved? (optional, max 500 chars)"
+              className="text-[12px]"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                {commentDraft.length}/500
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => setCommentReplyId(null)}
+                >
+                  Done
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={session.archived || savingComment || commentDraft.length > 500}
+                  className="h-6 px-2 text-[11px]"
+                  onClick={async () => {
+                    setSavingComment(true);
+                    const res = await rateReply(r, -1, commentDraft);
+                    setSavingComment(false);
+                    if (res) {
+                      setCommentReplyId(null);
+                      toast.success("Feedback note saved");
+                    }
+                  }}
+                >
+                  {savingComment ? "Saving…" : "Save note"}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {r.status === "COMPLETE" && r.userRating === -1 && commentReplyId !== r.id && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--error)]/25 bg-[var(--error-soft)]/30 px-2.5 py-1.5 text-[11.5px]">
+            <span className="min-w-0 flex-1 text-[var(--text)]">
+              {r.userComment ? (
+                <>
+                  <span className="font-medium text-[var(--error)]">Feedback:</span> {r.userComment}
+                </>
+              ) : (
+                <span className="text-[var(--text-muted)]">Thumbs down recorded</span>
+              )}
+            </span>
+            {!session.archived && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-6 px-2 text-[11px]"
+                onClick={() => {
+                  setCommentReplyId(r.id);
+                  setCommentDraft(r.userComment ?? "");
+                }}
+              >
+                {r.userComment ? "Edit note" : "Add note"}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -642,6 +1014,27 @@ function Session({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {tab === "chat" && models.length < 6 && availableToAdd.length > 0 && (
+                <NativeSelect
+                  value=""
+                  disabled={session.archived}
+                  title="Add another model column (up to 6)"
+                  className="h-8 w-auto min-w-[140px] text-[12.5px]"
+                  onChange={(e) => {
+                    const pickedId = Number(e.target.value);
+                    if (!pickedId) return;
+                    void updateColumnModels([...session.modelIds, pickedId]);
+                  }}
+                >
+                  <option value="">+ Add model ({models.length}/6)</option>
+                  {availableToAdd.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.displayName} ({u.providerCode})
+                    </option>
+                  ))}
+                </NativeSelect>
+              )}
+
               {tab === "chat" && (
                 <Button
                   size="sm"
@@ -813,344 +1206,20 @@ function Session({
                               <p className="text-[12px] text-[var(--text-muted)]">
                                 Model window added after this question was asked.
                               </p>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={session.archived || askingKey === `${t.id}-${m.id}`}
+                                onClick={() => void askModelForTurn(t.id, m.id)}
+                              >
+                                <Plus className="h-3 w-3" />
+                                {askingKey === `${t.id}-${m.id}` ? "Asking…" : "Ask new model this question"}
+                              </Button>
                             </div>
                           );
                         }
 
-                        const isBest = t.bestModelId === r.modelId;
-                        const isJudgeBest = t.judgeBestModelId === r.modelId;
-                        const isEditing = editingReplyId === r.id;
-                        const copyId = `r-${r.id}`;
-
-                        return (
-                          <div
-                            key={t.id}
-                            className={cn(
-                              "space-y-2.5 rounded-[8px] border p-3 transition-colors",
-                              isBest
-                                ? "border-[var(--accent)] bg-[var(--accent-soft)]/35"
-                                : r.status === "FAILED"
-                                  ? "border-[var(--error)]/40 bg-[var(--error-soft)]/35"
-                                  : "border-[var(--border)] bg-[var(--panel)]"
-                            )}
-                          >
-                            {/* Prompt pill */}
-                            <div className="flex justify-end">
-                              <div className="max-w-[92%] rounded-[6px] border border-[var(--border)] bg-[var(--panel-subtle)] px-2.5 py-1.5 text-[12.5px] text-[var(--text)]">
-                                {t.question}
-                              </div>
-                            </div>
-
-                            {/* Model header + badges + score bar */}
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text)]">
-                                <ProviderDot
-                                  providerCode={r.providerCode}
-                                  identifier={r.modelIdentifier}
-                                  displayName={r.modelDisplayName}
-                                />
-                                <span className="truncate">{r.modelDisplayName}</span>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-1">
-                                {r.demo && <Badge value="DEMO" />}
-                                {r.edited && (
-                                  <Badge value="EDITED" tone="warn" title="Edited in compare mode" />
-                                )}
-                                {r.judgeScore !== null && (
-                                  <span
-                                    title={r.judgeReason ?? ""}
-                                    className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--border)] bg-[var(--panel-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text)]"
-                                  >
-                                    <span className="h-1 w-8 overflow-hidden rounded-full bg-[var(--border)]">
-                                      <span
-                                        className={cn(
-                                          "block h-full rounded-full",
-                                          r.judgeScore >= 4
-                                            ? "bg-[var(--success)]"
-                                            : r.judgeScore >= 3
-                                              ? "bg-[var(--warning)]"
-                                              : "bg-[var(--error)]"
-                                        )}
-                                        style={{ width: `${Math.min(100, (r.judgeScore / 5) * 100)}%` }}
-                                      />
-                                    </span>
-                                    <span>{r.judgeScore}/5</span>
-                                  </span>
-                                )}
-                                {isJudgeBest && (
-                                  <UiBadge tone="neutral">
-                                    <Scale className="h-2.5 w-2.5" />
-                                    Judge pick
-                                  </UiBadge>
-                                )}
-                                {isBest && (
-                                  <UiBadge tone="accent">
-                                    <Star className="h-2.5 w-2.5 fill-current" />
-                                    Best
-                                  </UiBadge>
-                                )}
-                              </div>
-                            </div>
-
-                            {showColumnMeta && (
-                              <div className="font-mono text-[11px] text-[var(--text-muted)]">
-                                {r.modelIdentifier}
-                              </div>
-                            )}
-
-                            {r.status === "RUNNING" && (
-                              <div className="py-2">
-                                <Spinner label="Generating…" />
-                              </div>
-                            )}
-
-                            {r.status === "FAILED" && (
-                              <Alert tone="error" className="space-y-2">
-                                <div>{r.errorMessage}</div>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={session.archived}
-                                  onClick={() => void runAnswer(t.id, r.modelId, true)}
-                                >
-                                  <RotateCcw className="h-3 w-3" />
-                                  Retry this model
-                                </Button>
-                              </Alert>
-                            )}
-
-                            {r.status === "COMPLETE" && !isEditing && (
-                              <div className="text-[13px] leading-relaxed text-[var(--text)]">
-                                <Markdown text={r.content} />
-                              </div>
-                            )}
-
-                            {r.status === "COMPLETE" && isEditing && (
-                              <div className="space-y-2">
-                                <Textarea
-                                  rows={5}
-                                  value={replyDraft}
-                                  onChange={(e) => setReplyDraft(e.target.value)}
-                                />
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <Button
-                                    size="sm"
-                                    disabled={savingReply || !replyDraft.trim()}
-                                    onClick={() => void saveEditedReply(r, replyDraft, false)}
-                                  >
-                                    {savingReply ? "Saving…" : "Save edit"}
-                                  </Button>
-                                  <Button size="sm" variant="outline" onClick={() => setEditingReplyId(null)}>
-                                    Cancel
-                                  </Button>
-                                  {r.edited && (
-                                    <Button
-                                      size="sm"
-                                      variant="ghost"
-                                      disabled={savingReply}
-                                      onClick={() => void saveEditedReply(r, "", true)}
-                                    >
-                                      Reset original
-                                    </Button>
-                                  )}
-                                </div>
-                              </div>
-                            )}
-
-                            {r.judgeReason && (
-                              <div className="border-l-2 border-[var(--border-strong)] pl-2.5 text-[12px] text-[var(--text-muted)]">
-                                <span className="font-medium text-[var(--text)]">Judge:</span> {r.judgeReason}
-                              </div>
-                            )}
-
-                            {r.status === "COMPLETE" && (
-                              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2">
-                                <div className="flex flex-wrap items-center gap-1">
-                                  <Button
-                                    size="icon"
-                                    variant="ghost"
-                                    className="h-7 w-7"
-                                    title="Copy response"
-                                    onClick={async () => {
-                                      await navigator.clipboard.writeText(r.content);
-                                      setCopiedKey(copyId);
-                                      toast.info("Copied reply");
-                                      setTimeout(() => setCopiedKey((p) => (p === copyId ? null : p)), 1200);
-                                    }}
-                                  >
-                                    {copiedKey === copyId ? (
-                                      <Check className="h-3.5 w-3.5 text-[var(--success)]" />
-                                    ) : (
-                                      <Copy className="h-3.5 w-3.5" />
-                                    )}
-                                  </Button>
-
-                                  <Button
-                                    size="icon"
-                                    variant="ghost"
-                                    disabled={session.archived}
-                                    className={cn("h-7 w-7", isEditing && "bg-[var(--accent-soft)] text-[var(--accent)]")}
-                                    title="Edit this response"
-                                    onClick={() => {
-                                      setEditingReplyId(r.id);
-                                      setReplyDraft(r.content);
-                                    }}
-                                  >
-                                    <Pencil className="h-3.5 w-3.5" />
-                                  </Button>
-
-                                  <Button
-                                    size="icon"
-                                    variant="ghost"
-                                    disabled={session.archived}
-                                    className={cn(
-                                      "h-7 w-7",
-                                      r.userRating === 1 && "bg-[var(--success-soft)] text-[var(--success)]"
-                                    )}
-                                    title="Thumbs up"
-                                    onClick={() => {
-                                      if (commentReplyId === r.id) setCommentReplyId(null);
-                                      void rateReply(r, r.userRating === 1 ? 0 : 1, null);
-                                    }}
-                                  >
-                                    <ThumbsUp className="h-3.5 w-3.5" />
-                                  </Button>
-
-                                  <Button
-                                    size="icon"
-                                    variant="ghost"
-                                    disabled={session.archived}
-                                    className={cn(
-                                      "h-7 w-7",
-                                      r.userRating === -1 && "bg-[var(--error-soft)] text-[var(--error)]"
-                                    )}
-                                    title="Thumbs down"
-                                    onClick={() => {
-                                      if (r.userRating === -1) {
-                                        if (commentReplyId === r.id) setCommentReplyId(null);
-                                        void rateReply(r, 0, null);
-                                      } else {
-                                        setCommentReplyId(r.id);
-                                        setCommentDraft(r.userComment ?? "");
-                                        void rateReply(r, -1, r.userComment ?? null);
-                                      }
-                                    }}
-                                  >
-                                    <ThumbsDown className="h-3.5 w-3.5" />
-                                  </Button>
-
-                                  <Button
-                                    size="sm"
-                                    variant={isBest ? "default" : "outline"}
-                                    disabled={session.archived}
-                                    className="h-7 px-2 text-[11.5px]"
-                                    title="Add or remove this answer in your golden set"
-                                    onClick={() => void markBest(t.id, isBest ? null : r.modelId)}
-                                  >
-                                    <Star className={cn("h-3 w-3", isBest && "fill-current")} />
-                                    {isBest ? "In golden" : "Add to golden"}
-                                  </Button>
-
-                                  <Button
-                                    size="icon"
-                                    variant="ghost"
-                                    className="h-7 w-7"
-                                    title="Download response"
-                                    onClick={() =>
-                                      download(
-                                        `${r.modelDisplayName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-turn-${t.id}.md`,
-                                        r.content,
-                                        "text/markdown"
-                                      )
-                                    }
-                                  >
-                                    <Download className="h-3.5 w-3.5" />
-                                  </Button>
-                                </div>
-
-                                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                                  <span>{r.latencyMs !== null ? `${fmtNum(r.latencyMs)} ms` : "—"}</span>
-                                  {showColumnMeta && <span>{usageLine(r.usage)}</span>}
-                                  {r.usage?.totalCost !== null && r.usage?.totalCost !== undefined && (
-                                    <span>{fmtUsd(r.usage.totalCost)}</span>
-                                  )}
-                                </div>
-                              </div>
-                            )}
-
-                            {r.status === "COMPLETE" && r.userRating === -1 && commentReplyId === r.id && (
-                              <div className="space-y-1.5 rounded-[6px] border border-[var(--border)] bg-[var(--panel-subtle)] p-2">
-                                <Textarea
-                                  rows={2}
-                                  maxLength={500}
-                                  disabled={session.archived || savingComment}
-                                  value={commentDraft}
-                                  onChange={(e) => setCommentDraft(e.target.value.slice(0, 500))}
-                                  placeholder="What went wrong or could be improved? (optional, max 500 chars)"
-                                  className="text-[12px]"
-                                />
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                                    {commentDraft.length}/500
-                                  </span>
-                                  <div className="flex items-center gap-1.5">
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      className="h-6 px-2 text-[11px]"
-                                      onClick={() => setCommentReplyId(null)}
-                                    >
-                                      Done
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      disabled={session.archived || savingComment || commentDraft.length > 500}
-                                      className="h-6 px-2 text-[11px]"
-                                      onClick={async () => {
-                                        setSavingComment(true);
-                                        const res = await rateReply(r, -1, commentDraft);
-                                        setSavingComment(false);
-                                        if (res) {
-                                          setCommentReplyId(null);
-                                          toast.success("Feedback note saved");
-                                        }
-                                      }}
-                                    >
-                                      {savingComment ? "Saving…" : "Save note"}
-                                    </Button>
-                                  </div>
-                                </div>
-                              </div>
-                            )}
-
-                            {r.status === "COMPLETE" && r.userRating === -1 && commentReplyId !== r.id && (
-                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--error)]/25 bg-[var(--error-soft)]/30 px-2.5 py-1.5 text-[11.5px]">
-                                <span className="min-w-0 flex-1 text-[var(--text)]">
-                                  {r.userComment ? (
-                                    <>
-                                      <span className="font-medium text-[var(--error)]">Feedback:</span> {r.userComment}
-                                    </>
-                                  ) : (
-                                    <span className="text-[var(--text-muted)]">Thumbs down recorded</span>
-                                  )}
-                                </span>
-                                {!session.archived && (
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-6 px-2 text-[11px]"
-                                    onClick={() => {
-                                      setCommentReplyId(r.id);
-                                      setCommentDraft(r.userComment ?? "");
-                                    }}
-                                  >
-                                    {r.userComment ? "Edit note" : "Add note"}
-                                  </Button>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        );
+                        return renderReplyCard(t, r, false);
                       })}
                     </div>
                   </div>
@@ -1315,6 +1384,44 @@ function Session({
               )}
             </div>
           </div>
+
+          {/* Earlier answers kept from models removed or swapped out of the active set */}
+          {historicalModels.length > 0 && (
+            <Card>
+              <CardHeader className="py-3">
+                <SectionLabel>Earlier turns preserved</SectionLabel>
+                <CardTitle>Previous models (removed or swapped)</CardTitle>
+              </CardHeader>
+              <CardContent className="pt-0">
+                <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                  {historicalModels.map((hm) => {
+                    const prevTurns = turns.filter((t) => t.replies.some((r) => r.modelId === hm.modelId));
+                    return (
+                      <div
+                        key={hm.modelId}
+                        className="flex flex-col overflow-hidden rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)]/30"
+                      >
+                        <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--panel-subtle)] px-3 py-2">
+                          <div className="flex min-w-0 items-center gap-1.5 text-[13px] font-medium text-[var(--text)]">
+                            <ProviderDot
+                              providerCode={hm.providerCode}
+                              identifier={hm.modelIdentifier}
+                              displayName={hm.displayName}
+                            />
+                            <span className="truncate">{hm.displayName}</span>
+                          </div>
+                          <UiBadge tone="muted">Removed</UiBadge>
+                        </div>
+                        <div className="flex max-h-[420px] flex-col gap-3 overflow-y-auto p-3">
+                          {prevTurns.map((t) => renderReplyCard(t, t.replies.find((x) => x.modelId === hm.modelId)!, true))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </CardContent>
+            </Card>
+          )}
 
           {/* Judge verdicts strip */}
           {turns.some(

@@ -76,6 +76,12 @@ public class CompareChatController {
         return svc.answer(CurrentUser.get(), turnId, modelId, retry);
     }
 
+    @PostMapping("/turns/{turnId}/ask-model/{modelId}")
+    @Operation(summary = "Ask a newly added/current model to answer an earlier question in this compare chat")
+    public CompareChatService.Reply askModelForTurn(@PathVariable long turnId, @PathVariable long modelId) {
+        return svc.askModelForTurn(CurrentUser.get(), turnId, modelId);
+    }
+
     @PostMapping("/turns/{turnId}/judge")
     @Operation(summary = "Reference-free LLM judge: compares the anonymised, shuffled answers and scores each 1-5")
     public CompareChatService.Turn judge(@PathVariable long turnId, @RequestBody(required = false) JudgeRequest r) {
