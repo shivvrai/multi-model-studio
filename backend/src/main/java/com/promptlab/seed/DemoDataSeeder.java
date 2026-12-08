@@ -101,8 +101,17 @@ public class DemoDataSeeder implements ApplicationRunner {
             boolean exists = jdbc.sql("SELECT count(*) FROM prompts WHERE workspace_id = ? AND lower(name) = lower(?)")
                     .param(ws).param(sp.name()).query(Long.class).single() > 0;
             if (exists) continue;
-            long pid = jdbc.sql("INSERT INTO prompts (workspace_id, owner_id, name, description, category, status) VALUES (?,?,?,?,?,?) RETURNING id")
-                    .param(ws).param(owner).param(sp.name()).param(sp.description()).param(sp.category()).param(sp.status()).query(Long.class).single();
+            List<String> memTypes = sp.memoryTypes() != null
+                    ? sp.memoryTypes()
+                    : com.promptlab.prompts.PromptService.defaultMemoryTypesForCategory(sp.category());
+            String icon = sp.icon() != null && !sp.icon().isBlank()
+                    ? sp.icon()
+                    : com.promptlab.prompts.PromptService.defaultIconForCategory(sp.category());
+            long pid = jdbc.sql("""
+                    INSERT INTO prompts (workspace_id, owner_id, name, description, category, status, memory_types, memory_write, icon)
+                    VALUES (?,?,?,?,?,?, ARRAY(SELECT jsonb_array_elements_text(?::jsonb)), ?, ?) RETURNING id""")
+                    .param(ws).param(owner).param(sp.name()).param(sp.description()).param(sp.category()).param(sp.status())
+                    .param(Jsons.jsonb(memTypes)).param(sp.memoryWrite()).param(icon).query(Long.class).single();
             long vid = jdbc.sql("""
                     INSERT INTO prompt_versions (prompt_id, version_number, system_instructions, user_template, variables, output_format, output_schema, change_note, created_by)
                     VALUES (?, 1, ?, ?, ?::jsonb, ?, ?::json, ?, ?) RETURNING id""")

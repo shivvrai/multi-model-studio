@@ -26,14 +26,54 @@ public class PromptService {
 
     public record Prompt(long id, String name, String description, String category, Status status, long ownerId, String ownerName,
                          Version currentVersion, boolean canEdit, boolean canExecute,
-                         OffsetDateTime createdAt, OffsetDateTime updatedAt) {}
+                         List<String> memoryTypes, boolean memoryWrite, String icon,
+                         OffsetDateTime createdAt, OffsetDateTime updatedAt) {
+        public Prompt(long id, String name, String description, String category, Status status, long ownerId, String ownerName,
+                      Version currentVersion, boolean canEdit, boolean canExecute,
+                      OffsetDateTime createdAt, OffsetDateTime updatedAt) {
+            this(id, name, description, category, status, ownerId, ownerName, currentVersion, canEdit, canExecute,
+                    defaultMemoryTypesForCategory(category), true, defaultIconForCategory(category), createdAt, updatedAt);
+        }
+    }
 
     /**
      * Consumer-safe prompt view: never includes system instructions, prompt templates, change notes, or author details.
      */
     public record ConsumerPrompt(long id, String name, String description, String category, Status status, int versionNumber,
                                  List<PromptVariable> variables, String outputFormat, JsonNode outputSchema,
-                                 boolean canExecute, OffsetDateTime createdAt, OffsetDateTime updatedAt) {}
+                                 boolean canExecute, List<String> memoryTypes, boolean memoryWrite, String icon,
+                                 OffsetDateTime createdAt, OffsetDateTime updatedAt) {
+        public ConsumerPrompt(long id, String name, String description, String category, Status status, int versionNumber,
+                              List<PromptVariable> variables, String outputFormat, JsonNode outputSchema,
+                              boolean canExecute, OffsetDateTime createdAt, OffsetDateTime updatedAt) {
+            this(id, name, description, category, status, versionNumber, variables, outputFormat, outputSchema,
+                    canExecute, defaultMemoryTypesForCategory(category), true, defaultIconForCategory(category), createdAt, updatedAt);
+        }
+    }
+
+    public static final Set<String> VALID_MEMORY_TYPES = Set.of(
+            "PROFILE", "PREFERENCE", "WORK", "EDUCATION", "PERSONAL", "GOAL", "HEALTH", "FINANCE", "OTHER"
+    );
+
+    public static List<String> defaultMemoryTypesForCategory(String category) {
+        if (category == null) return List.of("PROFILE", "PREFERENCE");
+        return switch (category.trim().toLowerCase(Locale.ROOT)) {
+            case "science" -> List.of("PROFILE", "PREFERENCE", "EDUCATION");
+            case "personal", "personal life", "life" -> List.of("PROFILE", "PREFERENCE", "PERSONAL", "GOAL", "WORK");
+            case "finance" -> List.of("PROFILE", "FINANCE", "WORK");
+            default -> List.of("PROFILE", "PREFERENCE");
+        };
+    }
+
+    public static String defaultIconForCategory(String category) {
+        if (category == null) return "sparkles";
+        return switch (category.trim().toLowerCase(Locale.ROOT)) {
+            case "science" -> "flask";
+            case "personal", "personal life", "life" -> "compass";
+            case "finance" -> "wallet";
+            default -> "sparkles";
+        };
+    }
 
     public record Content(String systemInstructions, String userTemplate, List<PromptVariable> variables,
                           String outputFormat, JsonNode outputSchema) {}
@@ -164,25 +204,36 @@ public class PromptService {
                 v == null ? "TEXT" : v.outputFormat(),
                 v == null ? null : v.outputSchema(),
                 p.canExecute(),
+                p.memoryTypes(),
+                p.memoryWrite(),
+                p.icon(),
                 p.createdAt(),
                 p.updatedAt());
     }
 
     public Prompt get(AuthUser u, long id) {
         record Row(long id, String name, String description, String category, String status, long ownerId, String ownerName, Long versionId,
+                   List<String> memoryTypes, boolean memoryWrite, String icon,
                    OffsetDateTime createdAt, OffsetDateTime updatedAt) {}
         Row r = jdbc.sql("""
-                SELECT p.id, p.name, p.description, p.category, p.status, p.owner_id, u.display_name, p.current_version_id, p.created_at, p.updated_at
+                SELECT p.id, p.name, p.description, p.category, p.status, p.owner_id, u.display_name, p.current_version_id,
+                       p.memory_types, p.memory_write, p.icon, p.created_at, p.updated_at
                 FROM prompts p JOIN users u ON u.id = p.owner_id WHERE p.id = ? AND p.workspace_id = ?""")
                 .param(id).param(u.workspaceId())
-                .query((rs, i) -> new Row(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getLong(6),
-                        rs.getString(7), (Long) rs.getObject(8), rs.getObject(9, OffsetDateTime.class), rs.getObject(10, OffsetDateTime.class)))
+                .query((rs, i) -> {
+                    java.sql.Array arr = rs.getArray(9);
+                    List<String> memTypes = arr == null ? List.of() : Arrays.asList((String[]) arr.getArray());
+                    return new Row(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getLong(6),
+                            rs.getString(7), (Long) rs.getObject(8), memTypes, rs.getBoolean(10), rs.getString(11),
+                            rs.getObject(12, OffsetDateTime.class), rs.getObject(13, OffsetDateTime.class));
+                })
                 .optional().orElseThrow(() -> ApiException.notFound("Prompt"));
         Status st = Status.valueOf(r.status());
         if (st != Status.APPROVED && !canSeeDrafts(u)) throw ApiException.notFound("Prompt");
         Version v = r.versionId() == null ? null : version(r.versionId());
         return new Prompt(r.id(), r.name(), r.description(), r.category(), st, r.ownerId(), r.ownerName(), v,
-                canEdit(u, st, r.ownerId()), canExecute(u, st, r.ownerId()), r.createdAt(), r.updatedAt());
+                canEdit(u, st, r.ownerId()), canExecute(u, st, r.ownerId()),
+                r.memoryTypes(), r.memoryWrite(), r.icon(), r.createdAt(), r.updatedAt());
     }
 
     public List<Version> versions(AuthUser u, long promptId) {
@@ -223,15 +274,30 @@ public class PromptService {
     @Transactional
     public Prompt create(AuthUser u, String name, String description, String category, Content content, String changeNote,
                          List<Long> addressedFeedbackIds) {
+        return create(u, name, description, category, content, changeNote, addressedFeedbackIds, null, null, null);
+    }
+
+    @Transactional
+    public Prompt create(AuthUser u, String name, String description, String category, Content content, String changeNote,
+                         List<Long> addressedFeedbackIds, List<String> memoryTypes, Boolean memoryWrite, String icon) {
         if (!canCreate(u)) {
             throw ApiException.forbidden("You don't have Prompt Creator access (requires Admin or Prompt Creator). Ask an admin to grant permission in Team & Roles.");
         }
         Content c = normalize(content);
+        String cat = cleanCategory(category);
+        List<String> cleanMemTypes = memoryTypes == null
+                ? defaultMemoryTypesForCategory(cat)
+                : normalizeMemoryTypes(memoryTypes);
+        boolean writeMem = memoryWrite == null || memoryWrite;
+        String cleanIcon = cleanIcon(icon, cat);
         boolean dup = jdbc.sql("SELECT count(*) FROM prompts WHERE workspace_id = ? AND lower(name) = lower(?)")
                 .param(u.workspaceId()).param(name.trim()).query(Long.class).single() > 0;
         if (dup) throw ApiException.conflict("A prompt with this name already exists");
-        long id = jdbc.sql("INSERT INTO prompts (workspace_id, owner_id, name, description, category) VALUES (?,?,?,?,?) RETURNING id")
-                .param(u.workspaceId()).param(u.id()).param(name.trim()).param(description).param(cleanCategory(category))
+        long id = jdbc.sql("""
+                INSERT INTO prompts (workspace_id, owner_id, name, description, category, memory_types, memory_write, icon)
+                VALUES (?,?,?,?,?, ARRAY(SELECT jsonb_array_elements_text(?::jsonb)), ?, ?) RETURNING id""")
+                .param(u.workspaceId()).param(u.id()).param(name.trim()).param(description).param(cat)
+                .param(Jsons.jsonb(cleanMemTypes)).param(writeMem).param(cleanIcon)
                 .query(Long.class).single();
         long vid = insertVersion(id, 1, c, changeNote == null ? "Initial version" : changeNote, u.id());
         jdbc.sql("UPDATE prompts SET current_version_id = ? WHERE id = ?").param(vid).param(id).update();
@@ -256,6 +322,13 @@ public class PromptService {
     @Transactional
     public Prompt update(AuthUser u, long id, String name, String description, String category, Content content, String changeNote,
                          boolean forceDraft, List<Long> addressedFeedbackIds) {
+        return update(u, id, name, description, category, content, changeNote, forceDraft, addressedFeedbackIds, null, null, null);
+    }
+
+    @Transactional
+    public Prompt update(AuthUser u, long id, String name, String description, String category, Content content, String changeNote,
+                         boolean forceDraft, List<Long> addressedFeedbackIds,
+                         List<String> memoryTypes, Boolean memoryWrite, String icon) {
         Prompt p = get(u, id);
         if (!p.canEdit()) {
             throw ApiException.forbidden("You don't have permission to edit this prompt (requires Admin, Prompt Writer, or owning Prompt Creator). Ask an admin to grant permission in Team & Roles.");
@@ -275,6 +348,16 @@ public class PromptService {
         }
         if (description != null) jdbc.sql("UPDATE prompts SET description = ? WHERE id = ?").param(description).param(id).update();
         if (category != null) jdbc.sql("UPDATE prompts SET category = ? WHERE id = ?").param(cleanCategory(category)).param(id).update();
+        if (memoryTypes != null) {
+            jdbc.sql("UPDATE prompts SET memory_types = ARRAY(SELECT jsonb_array_elements_text(?::jsonb)) WHERE id = ?")
+                    .param(Jsons.jsonb(normalizeMemoryTypes(memoryTypes))).param(id).update();
+        }
+        if (memoryWrite != null) {
+            jdbc.sql("UPDATE prompts SET memory_write = ? WHERE id = ?").param(memoryWrite).param(id).update();
+        }
+        if (icon != null) {
+            jdbc.sql("UPDATE prompts SET icon = ? WHERE id = ?").param(cleanIcon(icon, category != null ? category : p.category())).param(id).update();
+        }
         boolean hasFeedback = addressedFeedbackIds != null && !addressedFeedbackIds.isEmpty();
         boolean mustDraft = forceDraft || hasFeedback;
         if (mustDraft && !canCreate(u)) {
@@ -541,6 +624,26 @@ public class PromptService {
         String t = category.trim();
         if (t.isEmpty()) return null;
         return t.length() > 80 ? t.substring(0, 80) : t;
+    }
+
+    private static List<String> normalizeMemoryTypes(List<String> memoryTypes) {
+        List<String> out = new ArrayList<>();
+        for (String t : memoryTypes) {
+            if (t == null || t.isBlank()) continue;
+            String upper = t.trim().toUpperCase(Locale.ROOT);
+            if (!VALID_MEMORY_TYPES.contains(upper)) {
+                throw ApiException.badRequest("Invalid memoryType '" + t + "'. Allowed: " + VALID_MEMORY_TYPES);
+            }
+            if (!out.contains(upper)) out.add(upper);
+        }
+        return out;
+    }
+
+    private static String cleanIcon(String icon, String category) {
+        if (icon == null) return defaultIconForCategory(category);
+        String t = icon.trim();
+        if (t.isEmpty()) return null;
+        return t.length() > 40 ? t.substring(0, 40) : t;
     }
 
     private boolean contentChanged(Version cur, Content c) {

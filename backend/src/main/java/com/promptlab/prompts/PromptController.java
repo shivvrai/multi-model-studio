@@ -25,7 +25,8 @@ public class PromptController {
     public record PromptRequest(@Size(max = 160) String name, String description, @Size(max = 80) String category,
                                 String systemInstructions, String userTemplate, @Valid List<PromptVariable> variables,
                                 String outputFormat, JsonNode outputSchema, @Size(max = 400) String changeNote,
-                                Boolean forceDraft, List<Long> addressedFeedbackIds) {
+                                Boolean forceDraft, List<Long> addressedFeedbackIds,
+                                List<String> memoryTypes, Boolean memoryWrite, @Size(max = 40) String icon) {
         PromptService.Content content() {
             if (userTemplate == null && systemInstructions == null && variables == null && outputFormat == null && outputSchema == null)
                 return null;
@@ -52,7 +53,8 @@ public class PromptController {
     @ResponseStatus(HttpStatus.CREATED)
     public PromptService.Prompt create(@Valid @RequestBody PromptRequest r) {
         if (r.name() == null || r.name().isBlank()) throw com.promptlab.common.ApiException.badRequest("name is required");
-        return service.create(CurrentUser.get(), r.name(), r.description(), r.category(), r.content(), r.changeNote(), r.addressedFeedbackIds());
+        return service.create(CurrentUser.get(), r.name(), r.description(), r.category(), r.content(), r.changeNote(),
+                r.addressedFeedbackIds(), r.memoryTypes(), r.memoryWrite(), r.icon());
     }
 
     @GetMapping("/{id}")
@@ -64,7 +66,7 @@ public class PromptController {
     @PutMapping("/{id}")
     public PromptService.Prompt update(@PathVariable long id, @Valid @RequestBody PromptRequest r) {
         return service.update(CurrentUser.get(), id, r.name(), r.description(), r.category(), r.content(), r.changeNote(),
-                Boolean.TRUE.equals(r.forceDraft()), r.addressedFeedbackIds());
+                Boolean.TRUE.equals(r.forceDraft()), r.addressedFeedbackIds(), r.memoryTypes(), r.memoryWrite(), r.icon());
     }
 
     @GetMapping("/{id}/versions")

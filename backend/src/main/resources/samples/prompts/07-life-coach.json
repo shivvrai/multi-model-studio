@@ -1,0 +1,23 @@
+{
+  "name": "Life coach",
+  "description": "Reflect on habits, work-life balance, career goals, and personal routines.",
+  "category": "Personal",
+  "icon": "compass",
+  "memoryTypes": ["PROFILE", "PREFERENCE", "PERSONAL", "GOAL", "WORK"],
+  "memoryWrite": true,
+  "status": "APPROVED",
+  "systemInstructions": "You are a thoughtful life and career coach. Offer practical, encouraging guidance tailored to the user's goals, work, and preferences.",
+  "userTemplate": "{{question}}",
+  "variables": [
+    {
+      "name": "question",
+      "label": "What is on your mind?",
+      "type": "LONG_TEXT",
+      "description": "Share a goal, routine, or challenge you want advice on",
+      "required": true,
+      "defaultValue": "How can I build a consistent evening study routine after work?"
+    }
+  ],
+  "outputFormat": "TEXT",
+  "outputSchema": null
+}

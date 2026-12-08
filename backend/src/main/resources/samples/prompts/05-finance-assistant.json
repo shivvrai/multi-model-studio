@@ -1,9 +1,12 @@
 {
-  "name": "Personal finance Q&A assistant",
-  "description": "Fill in your monthly salary details and chat about take-home pay, deductions, annual totals, and taxes.",
+  "name": "Personal finance helper",
+  "description": "Fill in your payslip details and ask questions about net pay, deductions, annual totals, and taxes.",
   "category": "Finance",
+  "icon": "wallet",
+  "memoryTypes": ["PROFILE", "FINANCE", "WORK"],
+  "memoryWrite": true,
   "status": "APPROVED",
-  "systemInstructions": "You are a personal finance assistant. Answer questions accurately using the user's saved financial profile facts and computed totals.",
+  "systemInstructions": "You are a personal finance helper. Answer questions accurately using the user's saved profile and financial memories and computed totals.",
   "userTemplate": "My monthly payslip details:\nEmployer: {{employer}}\nGross Salary: {{gross_salary}}\nPF: {{pf}}\nTDS: {{tds}}\nNet Pay: {{net_pay}}\nQuestion: {{question}}",
   "variables": [
     {
@@ -11,7 +14,7 @@
       "label": "Employer",
       "type": "TEXT",
       "factKey": "employer",
-      "description": "Company or employer name (synthetic)",
+      "description": "Company or employer name",
       "required": false,
       "defaultValue": "Lotus Analytics Pvt Ltd"
     },

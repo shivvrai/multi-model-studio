@@ -1,0 +1,23 @@
+{
+  "name": "Science tutor",
+  "description": "Ask about physics, biology, chemistry, or technology, explained to match your level and style.",
+  "category": "Science",
+  "icon": "flask",
+  "memoryTypes": ["PROFILE", "PREFERENCE", "EDUCATION"],
+  "memoryWrite": true,
+  "status": "APPROVED",
+  "systemInstructions": "You are a clear, encouraging science tutor. Adapt depth and analogies to the user's background, education level, and preferred answer style.",
+  "userTemplate": "{{question}}",
+  "variables": [
+    {
+      "name": "question",
+      "label": "Science question",
+      "type": "LONG_TEXT",
+      "description": "Ask about any scientific concept, experiment, or exam topic",
+      "required": true,
+      "defaultValue": "Explain how mRNA vaccines work."
+    }
+  ],
+  "outputFormat": "TEXT",
+  "outputSchema": null
+}

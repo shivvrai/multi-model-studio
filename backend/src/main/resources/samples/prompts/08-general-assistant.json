@@ -1,0 +1,23 @@
+{
+  "name": "General assistant",
+  "description": "Ask everyday questions, draft messages, brainstorm ideas, or compare answers across models.",
+  "category": "Other",
+  "icon": "sparkles",
+  "memoryTypes": ["PROFILE", "PREFERENCE"],
+  "memoryWrite": true,
+  "status": "APPROVED",
+  "systemInstructions": "You are a helpful general-purpose assistant. Give accurate, clear answers and respect the user's preferred style.",
+  "userTemplate": "{{question}}",
+  "variables": [
+    {
+      "name": "question",
+      "label": "Your message",
+      "type": "LONG_TEXT",
+      "description": "Ask anything",
+      "required": true,
+      "defaultValue": "Give me a quick 3-bullet productivity tip for today."
+    }
+  ],
+  "outputFormat": "TEXT",
+  "outputSchema": null
+}
