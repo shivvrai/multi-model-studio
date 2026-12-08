@@ -183,6 +183,12 @@ The **Scoreboard** tab (per comparison, or across all of them) shows per model: 
 
 Roles: ADMIN, PROMPT_CREATOR and PROMPT_WRITER (consumers only run approved prompts). Comparisons are private to their owner; deleting is done by archiving, so usage history stays on record.
 
+### Text vs JSON output, feedback, and Improvements
+
+- **Text vs JSON output:** Choosing **Text** in Prompt Library or Playground clears any output schema and omits all JSON-mode parameters (`response_format`, Anthropic `output_config.format`, JSON instructions, and `<json_schema>`) from provider requests, skips server-side JSON validation (`NOT_APPLICABLE`), and renders answers as plain prose with Markdown support.
+- **Compare Chat feedback & flexible models:** Inside any active Compare Chat session, users with Compare Chat access (`ADMIN`, `PROMPT_CREATOR`, `PROMPT_WRITER`) can rate answers with 👍 or 👎 (with an optional comment up to 500 characters stored alongside the user, model, prompt/system prompt, and question) and change their own vote at any time. Sessions also support adding, removing, or swapping models (`2` to `6`), preserving earlier model answers with their original labels and letting you ask newly added models earlier questions.
+- **Improvements (`ADMIN` and `PROMPT_CREATOR` only):** The **Improvements** page aggregates feedback (`👎` / `👍` counts and comments) grouped by prompt and model (newest first) with filters for prompt, model, date, and unaddressed items, plus direct links to each Compare Chat session. Clicking **Improve prompt** opens the prompt editor as a **new `DRAFT` version** (requiring standard approval before becoming `APPROVED`) with the related feedback in a side panel, an optional model-powered **Suggest fix** diff view (requiring human acceptance), and automatic tracking of feedback items as **addressed** once saved to the new version.
+
 ---
 
 ## 3. API keys, models and live mode
