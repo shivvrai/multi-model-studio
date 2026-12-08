@@ -123,3 +123,13 @@ Explicit commands in a user message save a memory before the model is called:
 
 A rejected key (401/403) marks that provider's models unavailable; a network error leaves the registry as it was and reports the error.
 Runs, chat turns and eval runs accept only models that are enabled **and** available (`ModelRegistryService.requireUsable`).
+
+## Finance Ask (`com.promptlab.finance`)
+
+Consumer-focused personal finance assistant backed strictly by PostgreSQL (`V19__finance_ask.sql`, `V20__usage_memory_extraction_origin.sql`, no Redis/vectors/OCR/file storage):
+
+- **Bitemporal user profile (`finance_facts`, `finance_fields`, `finance_consents`):** Partial unique index `(user_id, field_key) WHERE status = 'ACTIVE'` holds at most one active fact per key per user; edits mark previous rows `SUPERSEDED` with `supersedes_id`. **Undo** restores the superseded row and marks the undone row `DELETED`. Uncatalogued details use `custom.<name>`, and `{{profile.<field_key>}}` expands directly inside prompt templates.
+- **Normalisation & BigDecimal math (`FinanceParser`, `FinanceCalculator`):** Handles Indian formats (`20k`, `2.5 lakh`/`2.5L`, `1 cr`, `Rs 1,20,000`, `pm`/`pa`/`LPA`) cleanly and computes exact totals (`[C1]`, etc.) in Java before sending context.
+- **Grounded context assembly & streaming (`FinanceContextAssembler`, `FinanceChatService`):** Prompt order is task system prompt -> grounding rules -> `[F...]` active facts (never dropped) -> `[C...]` computed totals (never dropped) -> trimmed chat history (oldest dropped first) -> question, with `Brief / Balanced / Detailed` controlling output detail only. Post-answer `FinanceNumberVerifier` flags unverified numbers, and `[F...]` / `[C...]` tags become clickable citation chips.
+- **Async chat memory & safety (`FinanceMemoryService`, `FinanceSafetyFilter`):** Runs `@Async` after SSE completion when `remember_facts` consent is on. Secrets (passwords, OTPs, CVVs, Luhn card numbers) are rejected before persistence; PAN/Aadhaar numbers are masked to last 4 digits. `DEMO` uses deterministic rule + synonym matching; `LIVE` invokes the cheapest enabled model with structured JSON output and records usage under `other_origin = 'MEMORY_EXTRACTION'` (separate from `ask_message_id` chat spend).
+- **Strict privacy:** Every `finance_facts` and `ask_conversations` lookup scopes by `user_id` and returns `404` to everyone else (including admins); `GET /api/finance/admin/stats` returns workspace aggregate counts only.
