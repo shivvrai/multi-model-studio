@@ -182,6 +182,9 @@ export interface Prompt {
   currentVersion: PromptVersion | null;
   canEdit: boolean;
   canExecute: boolean;
+  memoryTypes?: MemoryType[];
+  memoryWrite?: boolean;
+  icon?: string | null;
   updatedAt: string;
 }
 
@@ -189,14 +192,17 @@ export interface ConsumerPrompt {
   id: number;
   name: string;
   description: string | null;
-  category?: string | null;
-  status: "APPROVED" | "DRAFT" | "ARCHIVED";
+  category: string | null;
+  status: "DRAFT" | "APPROVED" | "ARCHIVED";
   versionNumber: number;
   variables: PromptVariable[];
   outputFormat: "TEXT" | "JSON";
   outputSchema: any;
   canExecute: boolean;
-  createdAt?: string;
+  memoryTypes?: MemoryType[];
+  memoryWrite?: boolean;
+  icon?: string | null;
+  createdAt: string;
   updatedAt: string;
 }
 
@@ -807,10 +813,85 @@ export interface Citation {
   fieldKey: string | null;
 }
 
+export type MemoryType =
+  | "PROFILE"
+  | "PREFERENCE"
+  | "WORK"
+  | "EDUCATION"
+  | "PERSONAL"
+  | "GOAL"
+  | "HEALTH"
+  | "FINANCE"
+  | "OTHER";
+
+export interface MemoryKey {
+  key: string;
+  memoryType: MemoryType;
+  label: string;
+  defaultPeriod: FinancePeriod;
+  synonyms: string[];
+  sensitive: boolean;
+}
+
+export interface MemoryValue {
+  amount: number | null;
+  currency: string | null;
+  period: FinancePeriod;
+  text: string | null;
+}
+
+export interface MemoryHistoryEntry {
+  id: number;
+  value: MemoryValue;
+  text: string;
+  source: "FORM" | "CHAT" | "MANUAL" | "MIGRATED";
+  createdAt: string;
+  status: "ACTIVE" | "SUPERSEDED" | "DELETED";
+}
+
+export interface MemoryItem {
+  id: number;
+  userId: number;
+  type: MemoryType;
+  key: string;
+  label: string;
+  text: string;
+  value: MemoryValue;
+  clarity: "CLEAR" | "VAGUE";
+  sensitive: boolean;
+  source: "FORM" | "CHAT" | "MANUAL" | "MIGRATED";
+  sourceConversationId: number | null;
+  sourceMessageId: number | null;
+  sourceAssistantName: string | null;
+  quote: string | null;
+  confidence: number;
+  status: "ACTIVE" | "SUPERSEDED" | "DELETED";
+  supersedesId: number | null;
+  createdAt: string;
+  updatedAt: string;
+  history: MemoryHistoryEntry[];
+}
+
+export interface MemorySettings {
+  memoryEnabled: boolean;
+}
+
+export interface AdminMemoryStats {
+  usersWithMemoryOn: number;
+  memoriesByType: Record<string, number>;
+  vagueCount: number;
+  skippedOtherCount: number;
+  skippedHypotheticalCount: number;
+}
+
 export interface MemoryEvent {
-  type: "SAVED" | "SUGGESTED" | "VAGUE" | "SAFETY_SKIP" | "UNDONE" | "DISMISSED";
+  type: "SAVED" | "SUGGESTED" | "VAGUE" | "SAFETY_SKIP" | "UNDONE" | "DISMISSED" | "FORGOT";
+  memoryId: number | null;
+  previousMemoryId: number | null;
   factId: number | null;
   previousFactId: number | null;
+  memoryType: string | null;
+  key: string | null;
   fieldKey: string | null;
   label: string;
   summary: string;
@@ -818,6 +899,7 @@ export interface MemoryEvent {
   rawValue: string | null;
   period: string | null;
   clarity?: "CLEAR" | "VAGUE";
+  sensitive?: boolean;
 }
 
 export interface VerificationReport {
@@ -835,6 +917,14 @@ export interface AskMessage {
   modelIdentifier: string | null;
   content: string;
   responseDetail: string;
+  outputFormat: "TEXT" | "JSON";
+  status: "PENDING" | "RUNNING" | "SUCCEEDED" | "FAILED" | "TIMEOUT";
+  errorMessage: string | null;
+  structuredOutputMode: string | null;
+  jsonParseStatus: string | null;
+  schemaValidationStatus: string | null;
+  schemaErrors: string[];
+  clarifyKey: string | null;
   citations: Citation[];
   verification: VerificationReport | null;
   memoryEvents: MemoryEvent[];
@@ -842,6 +932,8 @@ export interface AskMessage {
   outputTokens: number | null;
   cost: number | null;
   latencyMs: number | null;
+  ttftMs: number | null;
+  rating: boolean | null;
   demo: boolean;
   rawJson: any;
   createdAt: string;
@@ -852,10 +944,44 @@ export interface AskConversation {
   userId: number;
   promptId: number | null;
   promptName: string | null;
+  promptCategory: string | null;
+  promptIcon: string | null;
   modelId: number | null;
   modelDisplayName: string | null;
   title: string;
+  temporary: boolean;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalCost: number;
   createdAt: string;
   updatedAt: string;
   messages: AskMessage[];
+}
+
+export interface AskModelEstimate {
+  modelId: number;
+  displayName: string;
+  providerCode: string;
+  inputTokens: number;
+  basis: string;
+  expectedOutputTokens: number;
+  outputBasis: string;
+  maxOutputTokens: number;
+  priced: boolean;
+  expectedCost: number | null;
+  maxCost: number | null;
+  contextWindowError: string | null;
+}
+
+export interface AskEstimate {
+  demo: boolean;
+  inputTokens: number;
+  basis: string;
+  responseDetail: ResponseDetail;
+  models: AskModelEstimate[];
+  expectedTotal: number;
+  maxTotal: number;
+  allPriced: boolean;
+  budgetWarnings: any[];
+  note: string;
 }

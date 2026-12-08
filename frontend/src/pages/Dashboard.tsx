@@ -5,11 +5,17 @@ import { useAuth } from "../auth";
 import { Badge } from "../components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle, SectionLabel } from "../components/ui/card";
 import { StatGridSkeleton, TableSkeleton } from "../components/ui/skeleton";
+import type { AdminMemoryStats } from "../types";
 import { ErrorBox, fmtDate, fmtNum, fmtUsd, useLoad } from "../ui";
 
 export default function Dashboard() {
   const { me, has } = useAuth();
   const d = useLoad(() => get<any>("/api/dashboard"), []);
+  const canSeeMemStats = has("ADMIN", "ANALYST");
+  const memStats = useLoad(
+    () => (canSeeMemStats ? get<AdminMemoryStats>("/api/memory/admin/stats") : Promise.resolve(null)),
+    [canSeeMemStats],
+  );
 
   if (d.loading && !d.data) {
     return (
@@ -151,6 +157,41 @@ export default function Dashboard() {
           )}
         </CardContent>
       </Card>
+
+      {canSeeMemStats && memStats.data && (
+        <Card>
+          <CardHeader className="border-b border-[var(--border)] pb-3">
+            <CardTitle>Ask memory overview (aggregate counts only)</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)] p-3">
+                <div className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">Users with memory ON</div>
+                <div className="mt-1 font-mono text-[20px] font-semibold tabular-nums">{fmtNum(memStats.data.usersWithMemoryOn)}</div>
+              </div>
+              <div className="rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)] p-3">
+                <div className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">Needs confirmation (VAGUE)</div>
+                <div className="mt-1 font-mono text-[20px] font-semibold tabular-nums">{fmtNum(memStats.data.vagueCount)}</div>
+              </div>
+              <div className="rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)] p-3">
+                <div className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">Skipped third-party</div>
+                <div className="mt-1 font-mono text-[20px] font-semibold tabular-nums">{fmtNum(memStats.data.skippedOtherCount)}</div>
+              </div>
+              <div className="rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)] p-3">
+                <div className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">Skipped hypothetical</div>
+                <div className="mt-1 font-mono text-[20px] font-semibold tabular-nums">{fmtNum(memStats.data.skippedHypotheticalCount)}</div>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {Object.entries(memStats.data.memoriesByType).map(([type, count]) => (
+                <Badge key={type} tone={count > 0 ? "accent" : "neutral"} mono>
+                  {type}: {count}
+                </Badge>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }

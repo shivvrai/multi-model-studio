@@ -16,13 +16,35 @@ import { TableSkeleton } from "../components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { useToast } from "../components/ui/toast";
 import { cn } from "../lib/utils";
-import type { FinanceField, Page, Prompt, PromptVariable, PromptVersion } from "../types";
+import type { MemoryKey, MemoryType, Page, Prompt, PromptVariable, PromptVersion } from "../types";
 import { Badge, Empty, ErrorBox, Pager, Spinner, fmtDate, useLoad } from "../ui";
+
+const MEMORY_TYPE_OPTIONS: { value: MemoryType; label: string }[] = [
+  { value: "PROFILE", label: "Profile" },
+  { value: "PREFERENCE", label: "Preferences" },
+  { value: "WORK", label: "Work" },
+  { value: "EDUCATION", label: "Education" },
+  { value: "PERSONAL", label: "Personal" },
+  { value: "GOAL", label: "Goals" },
+  { value: "HEALTH", label: "Health" },
+  { value: "FINANCE", label: "Finance" },
+  { value: "OTHER", label: "Other" },
+];
+
+function defaultMemoryTypesForCategory(cat: string): MemoryType[] {
+  const c = cat.trim().toLowerCase();
+  if (c === "science") return ["PROFILE", "PREFERENCE", "EDUCATION"];
+  if (c === "personal" || c === "personal life") return ["PROFILE", "PREFERENCE", "PERSONAL", "GOAL", "WORK"];
+  if (c === "finance") return ["PROFILE", "FINANCE", "WORK"];
+  return ["PROFILE", "PREFERENCE"];
+}
 
 interface Draft {
   name: string;
   description: string;
   category: string;
+  memoryTypes: MemoryType[];
+  memoryWrite: boolean;
   systemInstructions: string;
   userTemplate: string;
   variables: PromptVariable[];
@@ -35,6 +57,8 @@ const EMPTY: Draft = {
   name: "",
   description: "",
   category: "",
+  memoryTypes: ["PROFILE", "PREFERENCE"],
+  memoryWrite: true,
   systemInstructions: "",
   userTemplate: "",
   variables: [],
@@ -49,6 +73,8 @@ function toDraft(p: Prompt): Draft {
     name: p.name,
     description: p.description ?? "",
     category: p.category ?? "",
+    memoryTypes: p.memoryTypes ?? defaultMemoryTypesForCategory(p.category ?? ""),
+    memoryWrite: p.memoryWrite ?? true,
     systemInstructions: v.systemInstructions,
     userTemplate: v.userTemplate,
     variables: v.variables,
@@ -401,7 +427,7 @@ function Editor({
 }) {
   const { has } = useAuth();
   const { success, error: toastError } = useToast();
-  const financeFields = useLoad(() => get<FinanceField[]>("/api/finance/fields"), []);
+  const memoryKeys = useLoad(() => get<MemoryKey[]>("/api/memory/keys"), []);
   const [d, setD] = useState<Draft>(() => {
     if (prompt) {
       const base = toDraft(prompt);
@@ -462,6 +488,8 @@ function Editor({
         name: d.name,
         description: d.description,
         category: d.category,
+        memoryTypes: d.memoryTypes,
+        memoryWrite: d.memoryWrite,
         systemInstructions: d.systemInstructions,
         userTemplate: d.userTemplate,
         variables: cleanVariables,
@@ -512,12 +540,78 @@ function Editor({
             <Input id="pr-name" value={d.name} onChange={(e) => set("name", e.target.value)} />
           </div>
           <div>
-            <Label htmlFor="pr-cat">Category (for Ask picker)</Label>
-            <Input id="pr-cat" value={d.category} onChange={(e) => set("category", e.target.value)} placeholder="e.g. Finance, Banking, Support" />
+            <Label htmlFor="pr-cat">Assistant category (Ask picker)</Label>
+            <Input
+              id="pr-cat"
+              list="pr-cat-presets"
+              value={d.category}
+              onChange={(e) => {
+                const nextCat = e.target.value;
+                setD((prev) => ({
+                  ...prev,
+                  category: nextCat,
+                  memoryTypes: prompt ? prev.memoryTypes : defaultMemoryTypesForCategory(nextCat),
+                }));
+              }}
+              placeholder="Science, Personal, Finance, or Other"
+            />
+            <datalist id="pr-cat-presets">
+              <option value="Science" />
+              <option value="Personal" />
+              <option value="Finance" />
+              <option value="Other" />
+            </datalist>
           </div>
           <div>
             <Label htmlFor="pr-desc">Description</Label>
             <Input id="pr-desc" value={d.description} onChange={(e) => set("description", e.target.value)} />
+          </div>
+        </div>
+
+        <div className="space-y-2 rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)]/40 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <SectionLabel>Memory permissions in Ask</SectionLabel>
+            <label className="inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer">
+              <input
+                type="checkbox"
+                checked={d.memoryWrite}
+                onChange={(e) => set("memoryWrite", e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              Allow writing new memories from this assistant
+            </label>
+          </div>
+          <div className="text-[11.5px] text-[var(--text-muted)]">
+            Which of the user&apos;s saved memory types this assistant is allowed to read:
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {MEMORY_TYPE_OPTIONS.map((opt) => {
+              const checked = d.memoryTypes.includes(opt.value);
+              return (
+                <label
+                  key={opt.value}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-[6px] border px-2.5 py-1 text-[12px] cursor-pointer",
+                    checked
+                      ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text)]"
+                      : "border-[var(--border)] bg-[var(--panel)] text-[var(--text-muted)]",
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) => {
+                      const next = e.target.checked
+                        ? [...d.memoryTypes, opt.value]
+                        : d.memoryTypes.filter((t) => t !== opt.value);
+                      set("memoryTypes", next);
+                    }}
+                    className="accent-[var(--accent)]"
+                  />
+                  {opt.label}
+                </label>
+              );
+            })}
           </div>
         </div>
 
@@ -540,7 +634,7 @@ function Editor({
             <InputFieldEditorRow
               key={i}
               variable={v}
-              financeFields={financeFields.data ?? []}
+              memoryKeys={memoryKeys.data ?? []}
               onChange={(patch) => setVar(i, patch)}
               onRemove={() => set("variables", d.variables.filter((_, j) => j !== i))}
             />
@@ -626,12 +720,12 @@ function Editor({
 
 function InputFieldEditorRow({
   variable: v,
-  financeFields,
+  memoryKeys,
   onChange,
   onRemove,
 }: {
   variable: PromptVariable;
-  financeFields: FinanceField[];
+  memoryKeys: MemoryKey[];
   onChange: (patch: Partial<PromptVariable>) => void;
   onRemove: () => void;
 }) {
@@ -700,14 +794,14 @@ function InputFieldEditorRow({
           onChange={(e) => onChange({ defaultValue: e.target.value })}
         />
         <NativeSelect
-          aria-label="Profile field link"
+          aria-label="Memory key link"
           value={v.factKey ?? ""}
           onChange={(e) => onChange({ factKey: e.target.value || null })}
         >
-          <option value="">Profile link: None</option>
-          {financeFields.map((ff) => (
-            <option key={ff.key} value={ff.key}>
-              Profile: {ff.label} ({ff.key})
+          <option value="">Memory link: None</option>
+          {memoryKeys.map((mk) => (
+            <option key={mk.key} value={mk.key}>
+              {mk.memoryType}: {mk.label} ({mk.key})
             </option>
           ))}
         </NativeSelect>
