@@ -52,6 +52,8 @@ public class AnalyticsService {
                        count(ur.execution_run_id) FILTER (WHERE xe.source = 'EVAL') AS eval_runs,
                        count(ur.judge_eval_run_id) + count(ur.judge_arena_turn_id) AS judge_calls,
                        count(ur.arena_reply_id) AS compare_chat_answers,
+                       count(ur.other_origin) FILTER (WHERE ur.other_origin = 'PROMPT_IMPROVEMENT') AS prompt_improvement_calls,
+                       count(ur.other_origin) FILTER (WHERE ur.other_origin = 'HEALTH_CHECK') AS health_check_calls,
                        COALESCE(sum(ur.input_tokens),0) AS input_tokens,
                        COALESCE(sum(ur.output_tokens),0) AS output_tokens,
                        COALESCE(sum(ur.total_tokens),0) AS total_tokens,
@@ -78,6 +80,8 @@ public class AnalyticsService {
                             WHEN ur.judge_eval_run_id IS NOT NULL THEN 'LLM-as-judge (evals)'
                             WHEN ur.arena_reply_id IS NOT NULL THEN 'Compare chat'
                             WHEN ur.judge_arena_turn_id IS NOT NULL THEN 'LLM-as-judge (compare chat)'
+                            WHEN ur.other_origin = 'PROMPT_IMPROVEMENT' THEN 'Prompt improvement (suggest fix)'
+                            WHEN ur.other_origin = 'HEALTH_CHECK' THEN 'Model health check'
                             ELSE 'Ad-hoc playground prompts' END AS prompt_name,
                        count(*) AS executions, sum(ur.total_tokens) AS total_tokens, COALESCE(sum(cr.total_cost),0) AS estimated_spend
                 """ + FROM + " GROUP BY 1, 2 ORDER BY estimated_spend DESC, executions DESC").params(p).query().listOfRows());
@@ -92,7 +96,8 @@ public class AnalyticsService {
                 SELECT ur.id AS usage_id, ur.created_at, u.display_name AS user_name, m.provider_code, m.model_identifier,
                        CASE WHEN ur.judge_eval_run_id IS NOT NULL OR ur.judge_arena_turn_id IS NOT NULL THEN 'JUDGE'
                             WHEN xe.source = 'EVAL' THEN 'EVAL' WHEN ur.arena_reply_id IS NOT NULL THEN 'COMPARE_CHAT'
-                            WHEN ur.execution_run_id IS NOT NULL THEN 'PLAYGROUND' ELSE 'CHAT' END AS kind,
+                            WHEN ur.execution_run_id IS NOT NULL THEN 'PLAYGROUND'
+                            WHEN ur.other_origin IS NOT NULL THEN ur.other_origin ELSE 'CHAT' END AS kind,
                        COALESCE((SELECT t.session_id FROM arena_replies ar JOIN arena_turns t ON t.id = ar.turn_id WHERE ar.id = ur.arena_reply_id),
                                 (SELECT t.session_id FROM arena_turns t WHERE t.id = ur.judge_arena_turn_id)) AS compare_session_id,
                        xr.experiment_id AS experiment_id,
@@ -100,7 +105,9 @@ public class AnalyticsService {
                        (SELECT cm.thread_id FROM conversation_messages cm WHERE cm.id = ur.message_id) AS thread_id,
                        CASE WHEN ur.judge_eval_run_id IS NOT NULL THEN 'LLM-as-judge (evals)'
                             WHEN ur.judge_arena_turn_id IS NOT NULL THEN 'LLM-as-judge (compare chat)'
-                            WHEN ur.arena_reply_id IS NOT NULL THEN 'Compare chat' ELSE p.name END AS prompt_name,
+                            WHEN ur.arena_reply_id IS NOT NULL THEN 'Compare chat'
+                            WHEN ur.other_origin = 'PROMPT_IMPROVEMENT' THEN 'Prompt improvement (suggest fix)'
+                            WHEN ur.other_origin = 'HEALTH_CHECK' THEN 'Model health check' ELSE p.name END AS prompt_name,
                        ur.input_tokens, ur.output_tokens, ur.total_tokens, ur.usage_source,
                        cr.total_cost, cr.cost_basis, cr.pricing_version
                 """ + FROM + " ORDER BY ur.created_at DESC, ur.id DESC LIMIT 25").params(p).query().listOfRows());

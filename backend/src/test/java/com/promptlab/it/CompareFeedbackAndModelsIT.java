@@ -215,6 +215,9 @@ class CompareFeedbackAndModelsIT extends TestSupport {
                 "feedbackIds", List.of(fb1Id)), 200);
         assertThat(suggestion.path("suggestedSystemInstructions").asText()).contains("Rs 5 crore turnover threshold");
         assertThat(doGet("creator", "/api/prompts/" + promptId, 200).path("currentVersion").path("versionNumber").asInt()).isEqualTo(1);
+        // the suggestion was a model call, so it is counted on Usage & Spend
+        JsonNode usageTotals = doGet("admin", "/api/analytics/usage", 200).path("totals");
+        assertThat(usageTotals.path("prompt_improvement_calls").asLong()).isEqualTo(1);
 
         // Saving the human-accepted fix as a NEW DRAFT version transitions status back to DRAFT & marks feedback addressed
         JsonNode improved = doPut("creator", "/api/prompts/" + promptId, Map.of(

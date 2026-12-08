@@ -47,15 +47,26 @@ public class UsageService {
         return insert(userId, judgeModelId, null, null, null, null, null, turnId, u);
     }
 
+    /** Usage of a model call with no run, message or compare origin: PROMPT_IMPROVEMENT (Suggest fix) or HEALTH_CHECK. */
+    @Transactional
+    public Recorded recordOther(long userId, long modelId, String origin, TokenUsage u) {
+        return insert(userId, modelId, null, null, null, null, null, null, origin, u);
+    }
+
     private Recorded insert(long userId, long modelId, Long promptId, Long runId, Long messageId, Long judgeEvalRunId,
                             Long arenaReplyId, Long judgeArenaTurnId, TokenUsage u) {
+        return insert(userId, modelId, promptId, runId, messageId, judgeEvalRunId, arenaReplyId, judgeArenaTurnId, null, u);
+    }
+
+    private Recorded insert(long userId, long modelId, Long promptId, Long runId, Long messageId, Long judgeEvalRunId,
+                            Long arenaReplyId, Long judgeArenaTurnId, String otherOrigin, TokenUsage u) {
         long usageId = jdbc.sql("""
                 INSERT INTO usage_records (user_id, model_id, prompt_id, execution_run_id, message_id, judge_eval_run_id, arena_reply_id,
-                                           judge_arena_turn_id, input_tokens, output_tokens, total_tokens, cached_input_tokens,
-                                           reasoning_tokens, usage_source)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""")
+                                           judge_arena_turn_id, other_origin, input_tokens, output_tokens, total_tokens,
+                                           cached_input_tokens, reasoning_tokens, usage_source)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""")
                 .param(userId).param(modelId).param(promptId).param(runId).param(messageId).param(judgeEvalRunId)
-                .param(arenaReplyId).param(judgeArenaTurnId)
+                .param(arenaReplyId).param(judgeArenaTurnId).param(otherOrigin)
                 .param(u.inputTokens()).param(u.outputTokens()).param(u.totalTokens())
                 .param(u.cachedInputTokens()).param(u.reasoningTokens()).param(u.source().name())
                 .query(Long.class).single();
