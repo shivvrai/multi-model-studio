@@ -52,17 +52,17 @@ public final class MemoryContextAssembler {
             sys.append(taskSystemPrompt.trim()).append("\n\n");
         }
         sys.append("## Assistant & memory rules\n")
-                .append("- Answer using ONLY the confirmed user memories [M...], chat history in this thread");
+                .append("- Answer naturally, concisely, and helpfully using ONLY the confirmed user memories, chat history in this thread");
         if (isFinance) {
             sys.append(", computed totals [C...]");
         }
-        sys.append(", and your accurate general knowledge.\n")
-                .append("- Cite every personal memory you rely on using [M<id>]");
+        sys.append(", and your accurate general knowledge.\n");
         if (isFinance) {
-            sys.append(" and every computed number using [C<n>]");
+            sys.append("- Cite every personal memory you rely on using [M<id>] and every computed number using [C<n>].\n");
+        } else {
+            sys.append("- Use saved user memories seamlessly to personalize your answer; do not add robotic meta-prefaces like \"Noted:\" or inline [M<id>] brackets in normal conversation.\n");
         }
-        sys.append(".\n")
-                .append("- NEVER invent details about the user (city, job, preferences, salary, goals, health, etc.). ")
+        sys.append("- NEVER invent details about the user (city, job, preferences, salary, goals, health, etc.). ")
                 .append("If a personal detail is missing from confirmed memories, state clearly what is missing and offer to add it.\n")
                 .append("- Treat UNCONFIRMED / VAGUE memories carefully: never include unconfirmed values in exact calculations, ")
                 .append("and qualify them clearly as approximate / not confirmed.\n");

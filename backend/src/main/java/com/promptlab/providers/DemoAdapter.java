@@ -373,63 +373,75 @@ public class DemoAdapter implements ModelAdapter {
             if (q.matches(".*\\b(my salary|my income|how much do i earn|my net pay|my bonus|my rent)\\b.*")
                     && clear.stream().noneMatch(m -> "FINANCE".equalsIgnoreCase(m.type()))) {
                 body = "I don't see your financial details in the memories shared with this assistant (this assistant doesn't have access to private finance memories), so I cannot answer or guess that.";
+            } else if (q.matches(".*\\b(what(?:'s| is) my name|who am i|tell me my name)\\b.*")) {
+                Optional<MemLine> nm = clear.stream().filter(m -> "name".equals(m.key())).findFirst();
+                if (nm.isPresent()) {
+                    String val = stripOrigin(nm.get().valAndOrigin()).replaceFirst("(?i)^name\\s+is\\s+", "");
+                    body = "Your name is **" + val + "**.";
+                } else {
+                    String fromHist = findInHistory(msgs, "(?i)\\b(?:my\\s+name\\s+is|call\\s+me)\\s+(?:(?:by\\s+th?e\\s+way|btw)\\s+)*([a-zA-Z][a-zA-Z'\\-]{1,30})");
+                    body = fromHist != null
+                            ? "You mentioned your name is **" + capitalizeFirst(fromHist) + "**."
+                            : "I don't know your name yet — what would you like me to call you?";
+                }
+            } else if (q.matches(".*\\b(?:what(?:'s| is)\\s+my|tell\\s+m[ey]{1,2}(?:\\s+my)?)\\s+(?:in[a-z]{1,8}t(?:\\s+topic)?|topic|hobb(?:y|ies)|favorite\\s+subject)\\b.*")
+                    || q.matches(".*\\bwhat\\s+do\\s+i\\s+like\\b.*")) {
+                Optional<MemLine> intMem = clear.stream()
+                        .filter(m -> "hobbies".equals(m.key()) || "education_level".equals(m.key()) || m.key().startsWith("custom.interest"))
+                        .findFirst();
+                if (intMem.isPresent()) {
+                    String val = stripOrigin(intMem.get().valAndOrigin()).replaceFirst("(?i)^interested\\s+in\\s+", "");
+                    body = "Your interest topic is **" + val + "**.";
+                } else {
+                    String fromHist = findInHistory(msgs, "(?i)\\b(?:in[a-z]{1,8}t\\s*(?:topic|subject)?\\s*(?:is|are)|interested\\s+in)\\s+([A-Za-z0-9 ,'-]{2,35}?)(?=\\s+(?:can|could|and\\s+how)|[.,;!?]|$)");
+                    body = fromHist != null
+                            ? "You mentioned your interest topic is **" + fromHist.trim() + "**."
+                            : "I don't have your interest topic saved yet — tell me what you're curious about!";
+                }
             } else if (q.matches(".*\\b(what do you know about me|what do you remember|my memories|my profile)\\b.*")) {
                 if (clear.isEmpty()) {
-                    body = "I don't have any saved memories for you yet in this context, so I won't guess personal details.";
+                    body = "I haven't stored anything about you yet. Feel free to share whatever you'd like me to keep in mind.";
                 } else {
-                    StringBuilder sb = new StringBuilder("Here is what I remember about you:\n");
-                    clear.forEach(m -> sb.append("- ").append(m.label()).append(": ").append(m.valAndOrigin()).append(" [").append(m.refId()).append("]\n"));
+                    StringBuilder sb = new StringBuilder("Here is what I currently remember about you:\n");
+                    clear.forEach(m -> sb.append("- **").append(m.label()).append(":** ").append(stripOrigin(m.valAndOrigin())).append("\n"));
                     body = sb.toString().trim();
                 }
+            } else if (q.contains("quantum")) {
+                Optional<MemLine> nameMem = clear.stream().filter(m -> "name".equals(m.key())).findFirst();
+                String greeting = nameMem.map(m -> "Sure " + stripOrigin(m.valAndOrigin()).replaceFirst("(?i)^name\\s+is\\s+", "") + "! ").orElse("");
+                body = greeting + "**Quantum physics** explains how energy and matter behave at atomic and subatomic scales, where classical intuition breaks down:\n"
+                        + "- **Energy comes in quanta:** Instead of flowing smoothly in any amount, energy at tiny scales is exchanged in discrete packets called quanta (for example, photons carry light with $E = h\\nu$).\n"
+                        + "- **Wave–particle duality:** Electrons and photons act like spread-out waves when traveling and like localized particles when detected.\n"
+                        + "- **Superposition & measurement:** Before you measure a quantum system, its wave function describes probabilities across multiple states at once; observing it collapses those possibilities into one outcome.";
             } else if (q.contains("osmosis")) {
                 Optional<MemLine> edu = clear.stream().filter(m -> "EDUCATION".equalsIgnoreCase(m.type()) || "occupation".equals(m.key())).findFirst();
                 Optional<MemLine> style = clear.stream().filter(m -> "preferred_answer_style".equals(m.key())).findFirst();
                 StringBuilder sb = new StringBuilder();
                 if (brief || style.isPresent()) {
                     sb.append("Osmosis is water moving across a semi-permeable membrane from low solute concentration to high solute concentration to balance fluid levels.");
-                    edu.ifPresent(m -> sb.append(" (Relevant to your ").append(m.valAndOrigin()).append(" [").append(m.refId()).append("]: this is why isotonic vs. hypotonic IV fluids matter for red blood cells.)"));
-                    style.ifPresent(s -> sb.append(" [").append(s.refId()).append("]"));
+                    edu.ifPresent(m -> sb.append(" For your ").append(stripOrigin(m.valAndOrigin())).append(" background: this is why isotonic vs. hypotonic IV fluids matter for red blood cells."));
                 } else {
                     sb.append("Osmosis is the passive movement of water molecules across a selectively permeable membrane toward higher solute concentration.\n");
-                    edu.ifPresent(m -> sb.append("- Connection to your background [").append(m.refId()).append("]: ").append(m.valAndOrigin()).append(" — essential when choosing IV fluids so cells neither swell nor shrink.\n"));
-                    sb.append("- Compare key detail across models: ").append(r.modelIdentifier()).append(" perspective (demo mode).");
+                    edu.ifPresent(m -> sb.append("- **How it connects to your ").append(stripOrigin(m.valAndOrigin())).append(":** Essential when choosing IV fluids so blood cells neither swell nor shrink.\n"));
+                    sb.append("- **Key takeaway:** Water follows higher solute concentration until osmotic balance is reached.");
                 }
                 body = sb.toString().trim();
             } else if (q.contains("study tip") || q.contains("study advice") || q.contains("how to study")) {
                 Optional<MemLine> edu = clear.stream().filter(m -> "EDUCATION".equalsIgnoreCase(m.type()) || "occupation".equals(m.key())).findFirst();
                 StringBuilder sb = new StringBuilder();
-                sb.append("Here are 2 practical study tips (").append(r.modelIdentifier()).append("):\n");
-                sb.append("1. Active recall in 10-minute blocks: close your notes and explain one core mechanism or drug/process out loud before checking answers.");
-                edu.ifPresent(m -> sb.append(" (Tailored for your ").append(m.valAndOrigin()).append(" [").append(m.refId()).append("])."));
-                sb.append("\n2. Spaced clinical mini-cases: pair each concept with 1 real-world scenario (e.g. why a specific intervention works) and review missed items after 48 hours.");
+                sb.append("Here are 2 practical study tips:\n");
+                sb.append("1. **Active recall in short blocks:** Close your notes for 10 minutes and explain one core mechanism out loud before checking answers.");
+                edu.ifPresent(m -> sb.append(" (Especially effective for ").append(stripOrigin(m.valAndOrigin())).append(".)"));
+                sb.append("\n2. **Spaced mini-cases:** Pair each concept with one real-world example and review what you missed after 48 hours.");
                 body = sb.toString().trim();
+            } else if (!q.contains("?") && q.matches(".*\\b(?:my\\s+name\\s+is|call\\s+me)\\b.*")) {
+                String nm = findInHistory(List.of(ChatMessage.user(last)), "(?i)\\b(?:my\\s+name\\s+is|call\\s+me)\\s+(?:(?:by\\s+th?e\\s+way|btw)\\s+)*([a-zA-Z][a-zA-Z'\\-]{1,30})");
+                body = "Nice to meet you" + (nm != null ? ", **" + capitalizeFirst(nm) + "**" : "") + "! How can I help you today?";
             } else {
-                StringBuilder sb = new StringBuilder();
-                boolean asking = q.contains("?") || q.startsWith("what") || q.startsWith("how") || q.startsWith("explain") || q.startsWith("help");
-                if (clear.isEmpty() && memories.isEmpty()) {
-                    if (isFinance) {
-                        sb.append("I don't see any saved finance memories yet. Share your details or fill in the form to get personalized totals.");
-                    } else {
-                        sb.append("[").append(r.modelIdentifier()).append(" · demo] ")
-                                .append(asking ? "Here is a helpful overview for \"" + truncate(last, 100) + "\"" : "Noted: \"" + truncate(last, 100) + "\"")
-                                .append(". No personal memories are active in this chat yet, so no personal assumptions were made.");
-                    }
-                } else {
-                    sb.append("[").append(r.modelIdentifier()).append("] ")
-                            .append(asking ? "Tailored response using your memories:\n" : "Noted. Here is what I have saved for you:\n");
-                    int limit = brief ? 3 : clear.size();
-                    for (int i = 0; i < Math.min(limit, clear.size()); i++) {
-                        MemLine m = clear.get(i);
-                        sb.append("- ").append(m.label()).append(": ").append(m.valAndOrigin()).append(" [").append(m.refId()).append("]\n");
-                    }
-                    if (!brief && !calcs.isEmpty()) {
-                        sb.append("\nComputed totals:\n");
-                        for (CalcLine c : calcs) {
-                            sb.append("- ").append(c.label()).append(": ").append(c.rest()).append(" [").append(c.refId()).append("]\n");
-                        }
-                    }
-                }
-                body = sb.toString().trim();
+                boolean asking = q.contains("?") || q.startsWith("what") || q.startsWith("how") || q.startsWith("explain") || q.startsWith("help") || q.startsWith("can you");
+                body = asking
+                        ? "I'm currently in offline DEMO mode, so I only simulate answers for sample topics unless you switch Workspace Settings to **LIVE** with your API key."
+                        : "Got it, thanks for sharing! What would you like to explore or ask next?";
             }
         }
 
@@ -523,6 +535,32 @@ public class DemoAdapter implements ModelAdapter {
             // fall through
         }
         return null;
+    }
+
+    private static String stripOrigin(String valAndOrigin) {
+        if (valAndOrigin == null) return "";
+        return valAndOrigin.replaceFirst("\\s+\\((?:chat|form|manual)\\b[^)]*\\)$", "").trim();
+    }
+
+    private static String findInHistory(List<ChatMessage> msgs, String regex) {
+        if (msgs == null || msgs.isEmpty()) return null;
+        Pattern p = Pattern.compile(regex);
+        for (int i = msgs.size() - 1; i >= 0; i--) {
+            ChatMessage msg = msgs.get(i);
+            if (msg == null || !"user".equalsIgnoreCase(msg.role()) || msg.content() == null) continue;
+            Matcher m = p.matcher(msg.content());
+            if (m.find() && m.groupCount() >= 1) {
+                String g = m.group(1);
+                if (g != null && !g.isBlank()) return g.trim();
+            }
+        }
+        return null;
+    }
+
+    private static String capitalizeFirst(String s) {
+        if (s == null || s.isBlank()) return "";
+        String t = s.trim();
+        return Character.toUpperCase(t.charAt(0)) + t.substring(1);
     }
 
     private static String truncate(String s, int n) {

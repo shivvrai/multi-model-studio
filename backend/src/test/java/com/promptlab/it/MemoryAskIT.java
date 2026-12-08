@@ -238,4 +238,54 @@ class MemoryAskIT extends TestSupport {
         assertThat(doGet("consumer", "/api/ask/conversations", 200)).isEmpty();
         assertThat(doGet("consumer", "/api/memory", 200)).isNotEmpty();
     }
+
+    @Test
+    void generalAssistantRemembersNameWithFillersAndInterestTopic() throws Exception {
+        setMode("DEMO");
+        Long generalPid = jdbc.sql("SELECT id FROM prompts WHERE lower(name) = 'general assistant'")
+                .query(Long.class).optional().orElse(null);
+        if (generalPid != null) {
+            String[] memTypes = jdbc.sql("SELECT memory_types FROM prompts WHERE id = ?")
+                    .param(generalPid).query(String[].class).single();
+            assertThat(List.of(memTypes)).contains("PROFILE", "PERSONAL");
+        } else {
+            generalPid = createAssistant("General Assistant Transcript IT", "Other",
+                    List.of("PROFILE", "PREFERENCE", "WORK", "EDUCATION", "PERSONAL", "GOAL", "OTHER"));
+        }
+        long m1 = modelId("gpt-6-luna");
+
+        // Turn 1: mention interest topic + ask quantum physics
+        JsonNode start = doPost("consumer", "/api/ask/conversations", Map.of(
+                "promptId", generalPid, "modelIds", List.of(m1),
+                "values", Map.of("question", "hi my ineterset topic is physcis can you tell me some abou quantum physcis and how it works")
+        ), 200);
+        long convId = start.path("conversation").path("id").asLong();
+        var ev1 = performSse("consumer", "/api/ask/conversations/" + convId + "/messages/stream",
+                Map.of("replyToLast", true, "modelIds", List.of(m1)));
+        JsonNode done1 = ev1.stream().filter(e -> "done".equals(e.path("type").asText())).findFirst().orElseThrow();
+        assertThat(done1.path("message").path("content").asText().toLowerCase()).contains("quantum");
+        awaitExtraction("consumer", convId, done1.path("userMessageId").asLong());
+
+        // Turn 2: ask about interest topic (even with typo)
+        var ev2 = performSse("consumer", "/api/ask/conversations/" + convId + "/messages/stream",
+                Map.of("content", "can you tell mey interset topic", "modelIds", List.of(m1)));
+        JsonNode done2 = ev2.stream().filter(e -> "done".equals(e.path("type").asText())).findFirst().orElseThrow();
+        assertThat(done2.path("message").path("content").asText().toLowerCase()).contains("physcis");
+
+        // Turn 3: introduce name with filler phrase
+        var ev3 = performSse("consumer", "/api/ask/conversations/" + convId + "/messages/stream",
+                Map.of("content", "my name is by te way asha", "modelIds", List.of(m1)));
+        JsonNode done3 = ev3.stream().filter(e -> "done".equals(e.path("type").asText())).findFirst().orElseThrow();
+        awaitExtraction("consumer", convId, done3.path("userMessageId").asLong());
+        assertThat(doGet("consumer", "/api/memory", 200))
+                .anyMatch(m -> "name".equals(m.path("key").asText()) && "Asha".equals(m.path("text").asText()));
+
+        // Turn 4: recall name cleanly without filler words
+        var ev4 = performSse("consumer", "/api/ask/conversations/" + convId + "/messages/stream",
+                Map.of("content", "what is my name", "modelIds", List.of(m1)));
+        JsonNode done4 = ev4.stream().filter(e -> "done".equals(e.path("type").asText())).findFirst().orElseThrow();
+        String nameAns = done4.path("message").path("content").asText();
+        assertThat(nameAns).contains("Asha");
+        assertThat(nameAns.toLowerCase()).doesNotContain("by te");
+    }
 }

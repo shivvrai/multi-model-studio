@@ -83,6 +83,18 @@ class MemoryDomainTest {
 
         ExtractionPlan ephemeral = MemoryExtractor.extractDeterministic("I'm feeling tired today", KEYS, FIN_FIELDS);
         assertThat(ephemeral.candidates()).isEmpty();
+
+        ExtractionPlan fillerName = MemoryExtractor.extractDeterministic("my name is by te way asha", KEYS, FIN_FIELDS);
+        assertThat(fillerName.candidates()).anyMatch(c ->
+                "PROFILE".equals(c.type()) && "name".equals(c.key()) && "Asha".equals(c.text()));
+        assertThat(fillerName.candidates()).noneMatch(c -> c.text().toLowerCase().contains("by te"));
+
+        ExtractionPlan interestTopic = MemoryExtractor.extractDeterministic(
+                "hi my ineterset topic is physcis can you tell me some abou quantum physcis and how it works",
+                KEYS, FIN_FIELDS);
+        assertThat(interestTopic.candidates()).anyMatch(c ->
+                "PERSONAL".equals(c.type()) && "hobbies".equals(c.key())
+                        && c.text().toLowerCase().contains("physcis"));
     }
 
     @Test

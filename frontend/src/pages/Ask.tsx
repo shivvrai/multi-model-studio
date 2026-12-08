@@ -177,6 +177,8 @@ export default function Ask() {
   const [judgingUserMsgId, setJudgingUserMsgId] = useState<number | null>(null);
   const [rubricPromptOpenFor, setRubricPromptOpenFor] = useState<number | null>(null);
   const [customRubric, setCustomRubric] = useState("");
+  const [expandedMemTurns, setExpandedMemTurns] = useState<Record<number, boolean>>({});
+  const [expandedCitations, setExpandedCitations] = useState<Record<number, boolean>>({});
 
   const abortRef = useRef<AbortController | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
@@ -896,65 +898,91 @@ export default function Ask() {
                     <div className="max-w-[82%] rounded-[12px] bg-[var(--accent)] px-4 py-2.5 text-[13.5px] text-white whitespace-pre-wrap shadow-sm">
                       {um.content}
                     </div>
-                    {um.memoryEvents && um.memoryEvents.length > 0 && (
-                      <div className="flex flex-wrap justify-end gap-1.5 max-w-[90%]">
-                        {um.memoryEvents.map((ev, j) => {
-                          const targetId = ev.memoryId ?? ev.factId;
-                          return (
-                            <span
-                              key={j}
-                              className={cn(
-                                "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11.5px]",
-                                ev.type === "SAFETY_SKIP"
-                                  ? "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
-                                  : ev.type === "VAGUE" || ev.type === "SUGGESTED"
-                                    ? "border-amber-500/40 bg-amber-500/5 text-[var(--text)]"
-                                    : "border-[var(--border)] bg-[var(--panel)] text-[var(--text)]",
-                              )}
+                    {um.memoryEvents && um.memoryEvents.length > 0 && (() => {
+                      const actionEvents = um.memoryEvents.filter(
+                        (ev) => ev.type === "SUGGESTED" || ev.type === "VAGUE" || ev.type === "SAFETY_SKIP",
+                      );
+                      const notedEvents = um.memoryEvents.filter(
+                        (ev) => ev.type !== "SUGGESTED" && ev.type !== "VAGUE" && ev.type !== "SAFETY_SKIP",
+                      );
+                      const isExpanded = !!expandedMemTurns[um.id];
+                      const visibleEvents = isExpanded ? um.memoryEvents : actionEvents;
+                      return (
+                        <div className="flex flex-col items-end gap-1 max-w-[90%]">
+                          {notedEvents.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setExpandedMemTurns((prev) => ({ ...prev, [um.id]: !prev[um.id] }))}
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--panel-subtle)]/70 px-2.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                              title="View what was saved to your memory from this message"
                             >
-                              {ev.type === "SAFETY_SKIP" && <ShieldAlert className="h-3 w-3 text-amber-600" />}
-                              <span>{ev.summary}</span>
-                              {ev.type === "SAVED" && targetId && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleUndoChip(targetId)}
-                                  className="inline-flex items-center gap-0.5 font-medium text-[var(--accent)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
-                                >
-                                  <Undo2 className="h-3 w-3" /> Undo
-                                </button>
-                              )}
-                              {ev.type === "VAGUE" && targetId && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleConfirmVagueChip(targetId)}
-                                  className="inline-flex items-center gap-0.5 font-medium text-[var(--success)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
-                                >
-                                  <Check className="h-3 w-3" /> Confirm
-                                </button>
-                              )}
-                              {ev.type === "SUGGESTED" && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSuggestionChip(um.id, ev, true)}
-                                    className="font-medium text-[var(--success)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                              <Brain className="h-3 w-3" />
+                              <span>Noted ({notedEvents.length})</span>
+                              {isExpanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                            </button>
+                          )}
+                          {visibleEvents.length > 0 && (
+                            <div className="flex flex-wrap justify-end gap-1.5">
+                              {visibleEvents.map((ev, j) => {
+                                const targetId = ev.memoryId ?? ev.factId;
+                                return (
+                                  <span
+                                    key={j}
+                                    className={cn(
+                                      "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11.5px]",
+                                      ev.type === "SAFETY_SKIP"
+                                        ? "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                                        : ev.type === "VAGUE" || ev.type === "SUGGESTED"
+                                          ? "border-amber-500/40 bg-amber-500/5 text-[var(--text)]"
+                                          : "border-[var(--border)] bg-[var(--panel)] text-[var(--text)]",
+                                    )}
                                   >
-                                    Yes
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSuggestionChip(um.id, ev, false)}
-                                    className="font-medium text-[var(--text-muted)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
-                                  >
-                                    No
-                                  </button>
-                                </>
-                              )}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    )}
+                                    {ev.type === "SAFETY_SKIP" && <ShieldAlert className="h-3 w-3 text-amber-600" />}
+                                    <span>{ev.summary}</span>
+                                    {ev.type === "SAVED" && targetId && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleUndoChip(targetId)}
+                                        className="inline-flex items-center gap-0.5 font-medium text-[var(--accent)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                                      >
+                                        <Undo2 className="h-3 w-3" /> Undo
+                                      </button>
+                                    )}
+                                    {ev.type === "VAGUE" && targetId && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleConfirmVagueChip(targetId)}
+                                        className="inline-flex items-center gap-0.5 font-medium text-[var(--success)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                                      >
+                                        <Check className="h-3 w-3" /> Confirm
+                                      </button>
+                                    )}
+                                    {ev.type === "SUGGESTED" && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSuggestionChip(um.id, ev, true)}
+                                          className="font-medium text-[var(--success)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                                        >
+                                          Yes
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSuggestionChip(um.id, ev, false)}
+                                          className="font-medium text-[var(--text-muted)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                                        >
+                                          No
+                                        </button>
+                                      </>
+                                    )}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               }
@@ -1046,20 +1074,24 @@ export default function Ask() {
                               </div>
                             )}
 
-                            {!failed && (m.citations.length > 0 || (selectedPrompt?.category?.toLowerCase() === "finance" && m.verification)) && (
+                            {!failed && selectedPrompt?.category?.toLowerCase() === "finance" && m.verification && !m.verification.allVerified && (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                <Badge tone="warning">
+                                  <AlertTriangle className="h-3 w-3 mr-0.5 inline" /> Unverified: {m.verification.unverifiedNumbers.join(", ")}
+                                </Badge>
+                              </div>
+                            )}
+
+                            {!failed && !!expandedCitations[m.id] && (m.citations.length > 0 || (selectedPrompt?.category?.toLowerCase() === "finance" && m.verification)) && (
                               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                                 {m.citations.map((c) => (
                                   <Badge key={c.refId} tone={c.kind === "CALCULATED" ? "accent" : "neutral"} title={c.detail}>
                                     [{c.refId}] {c.label}
                                   </Badge>
                                 ))}
-                                {selectedPrompt?.category?.toLowerCase() === "finance" && m.verification && (
-                                  <Badge tone={m.verification.allVerified ? "success" : "warning"}>
-                                    {m.verification.allVerified ? (
-                                      <><ShieldCheck className="h-3 w-3 mr-0.5 inline" /> Verified figures</>
-                                    ) : (
-                                      <><AlertTriangle className="h-3 w-3 mr-0.5 inline" /> Unverified: {m.verification.unverifiedNumbers.join(", ")}</>
-                                    )}
+                                {selectedPrompt?.category?.toLowerCase() === "finance" && m.verification && m.verification.allVerified && (
+                                  <Badge tone="success">
+                                    <ShieldCheck className="h-3 w-3 mr-0.5 inline" /> Verified figures
                                   </Badge>
                                 )}
                               </div>
@@ -1074,6 +1106,17 @@ export default function Ask() {
                               </span>
                               {!failed && (
                                 <div className="flex items-center gap-1">
+                                  {(m.citations.length > 0 || (selectedPrompt?.category?.toLowerCase() === "finance" && m.verification)) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setExpandedCitations((prev) => ({ ...prev, [m.id]: !prev[m.id] }))}
+                                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--panel-subtle)] border border-[var(--border)] bg-transparent cursor-pointer mr-1"
+                                      title="Show which memories or calculations were referenced"
+                                    >
+                                      <Brain className="h-3 w-3" />
+                                      {m.citations.length > 0 ? `Memory used (${m.citations.length})` : "Verified"}
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     title="Good answer"

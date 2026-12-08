@@ -45,7 +45,7 @@ public final class MemoryExtractor {
 
     // Structured demographic / work / study / preference / goal / health patterns
     private static final Pattern NAME_PAT = Pattern.compile(
-            "(?i)\\b(?:my\\s+name\\s+is|call\\s+me)\\s+([A-Z][a-zA-Z'\\-]{1,35}(?:\\s+[A-Z][a-zA-Z'\\-]{1,35})?)");
+            "(?i)\\b(?:my\\s+name\\s+is|call\\s+me)\\s+(?:(?:by\\s+th?e\\s+way|btw|actually|really|just)\\s+)*([a-zA-Z][a-zA-Z'\\-]{1,30}(?:\\s+[a-zA-Z][a-zA-Z'\\-]{1,30})?)(?=\\s+(?:and|can|could|what|how|btw|please|i'm|i\\b)|[.,;!?]|$)");
     private static final Pattern CITY_PAT = Pattern.compile(
             "(?i)\\b(?:i\\s+(?:live|stay)\\s+in|i'?m\\s+from|i\\s+am\\s+from|based\\s+in|moved\\s+to|relocated\\s+to)\\s+([A-Z][A-Za-z .'-]{1,40}?)(?:\\s+(?:and|now|currently|since|with|for)\\b|[.,;!?]|$)");
     private static final Pattern CITY_IN_SENTENCE = Pattern.compile(
@@ -77,13 +77,15 @@ public final class MemoryExtractor {
     private static final Pattern EXAM_PAT = Pattern.compile(
             "(?i)\\bpreparing\\s+for\\s+(?:the\\s+)?([A-Za-z0-9 ._-]{2,45}?)(?:\\s+exam|[.,;!?]|$)");
     private static final Pattern HOBBY_PAT = Pattern.compile(
-            "(?i)\\b(?:my\\s+hobb(?:y|ies)\\s+(?:is|are|include)|in\\s+my\\s+free\\s+time\\s+i\\s+(?:enjoy|like)?|i\\s+enjoy)\\s+([A-Za-z0-9, '-]{2,55}?)(?:[.,;!?]|$)");
+            "(?i)\\b(?:my\\s+hobb(?:y|ies)\\s+(?:is|are|include)|in\\s+my\\s+free\\s+time\\s+i\\s+(?:enjoy|like)?|i\\s+enjoy)\\s+([A-Za-z0-9, '-]{2,55}?)(?=[.,;!?]|$)");
+    private static final Pattern INTEREST_PAT = Pattern.compile(
+            "(?i)\\b(?:(?:my\\s+)?(?:in[a-z]{1,8}t\\s*(?:topic|subject|area)?|favou?rite\\s+(?:topic|subject)|passion)\\s+(?:is|are)|i(?:'m|\\s+am)?\\s+interested\\s+in|i\\s+like\\s+learning\\s+about)\\s+([A-Za-z0-9, '-]{2,45}?)(?=\\s+(?:and\\s+can|can\\s+you|could\\s+you|please|tell\\s+me|about|how\\s+it)|[.,;!?]|$)");
     private static final Pattern GOAL_PAT = Pattern.compile(
             "(?i)\\b(?:my\\s+(?:long[- ]term\\s+|short[- ]term\\s+)?goal\\s+is\\s+(?:to\\s+)?|i\\s+want\\s+to\\s+learn\\s+|aiming\\s+to\\s+|planning\\s+to\\s+(?:save\\s+for|buy|get|learn|build|run)\\s+)([A-Za-z0-9 ,.'/-]{3,60}?)(?:[.,;!?]|$)");
     private static final Pattern HEALTH_PAT = Pattern.compile(
             "(?i)\\b(?:i(?:'m|\\s+am)\\s+allergic\\s+to\\s+([A-Za-z0-9 ,'-]{2,45})|i\\s+have\\s+(asthma|diabetes|migraine[s]?|hypertension|celiac|an\\s+allergy\\s+to\\s+[A-Za-z0-9 ,'-]{2,35})|on\\s+medication\\s+for\\s+([A-Za-z0-9 ,'-]{2,45}))(?:[.,;!?]|$)");
     private static final Pattern GENERIC_MY_IS = Pattern.compile(
-            "(?i)^\\s*my\\s+([a-z][a-z0-9 ]{2,25})\\s+is\\s+([A-Za-z0-9 ,.'₹$#/-]{2,50})\\s*$");
+            "(?i)\\bmy\\s+([a-z][a-z0-9 ]{1,25})\\s+is\\s+([A-Za-z0-9 ,.'₹$#/-]{2,45}?)(?=\\s+(?:and|can|could|please|tell|what|how)|[.,;!?]|$)");
 
     public record Candidate(
             String type,
@@ -198,8 +200,8 @@ public final class MemoryExtractor {
             // PROFILE
             Matcher nameM = NAME_PAT.matcher(masked);
             if (nameM.find()) {
-                String nm = nameM.group(1).trim();
-                addTextCandidate(found, "PROFILE", "name", "Name is " + nm, nm, 0.94, quote,
+                String nm = capitalizeWords(nameM.group(1).trim());
+                addTextCandidate(found, "PROFILE", "name", nm, nm, 0.94, quote,
                         subject, tense, baseClarity, rough, changeSignal, false, explicitRemember);
             }
             Matcher cityM = CITY_PAT.matcher(masked);
@@ -307,6 +309,14 @@ public final class MemoryExtractor {
             }
 
             // PERSONAL & GOAL
+            Matcher intM = INTEREST_PAT.matcher(masked);
+            if (intM.find()) {
+                String topic = cleanTrailingFiller(intM.group(1).trim());
+                if (!topic.isEmpty()) {
+                    addTextCandidate(found, "PERSONAL", "hobbies", "Interested in " + topic, topic, 0.90, quote,
+                            subject, tense, baseClarity, rough, changeSignal, false, explicitRemember);
+                }
+            }
             Matcher hobbyM = HOBBY_PAT.matcher(masked);
             if (hobbyM.find()) {
                 String hb = cleanTrailingFiller(hobbyM.group(1).trim());
@@ -371,13 +381,13 @@ public final class MemoryExtractor {
                 }
             }
 
-            // Fallback durable "my <noun> is <val>" (not already captured & not money/mood)
-            if (found.isEmpty() && !isQuestion) {
+            // Fallback durable "my <noun> is <val>" (not already captured & not money/mood/question)
+            if (found.isEmpty() && !lower.startsWith("what ") && !lower.startsWith("how ") && !lower.startsWith("is my ")) {
                 Matcher genM = GENERIC_MY_IS.matcher(masked);
                 if (genM.find()) {
                     String subjNoun = genM.group(1).trim().toLowerCase(Locale.ROOT);
                     String val = genM.group(2).trim();
-                    if (!subjNoun.matches(".*\\b(mood|day|week|friend|brother|sister|boss|manager)\\b.*")) {
+                    if (!subjNoun.matches(".*\\b(mood|day|week|friend|brother|sister|boss|manager|name)\\b.*")) {
                         String customKey = "custom." + subjNoun.replaceAll("[^a-z0-9]+", "_").replaceAll("^_|_$", "");
                         if (customKey.length() > "custom.".length() && customKey.length() <= 80) {
                             addTextCandidate(found, "OTHER", customKey, capitalize(subjNoun) + ": " + val, val,
@@ -462,6 +472,17 @@ public final class MemoryExtractor {
     private static String capitalize(String s) {
         if (s == null || s.isEmpty()) return s;
         return Character.toUpperCase(s.charAt(0)) + s.substring(1);
+    }
+
+    private static String capitalizeWords(String s) {
+        if (s == null || s.isBlank()) return s;
+        String[] parts = s.trim().split("\\s+");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.length; i++) {
+            if (i > 0) sb.append(' ');
+            sb.append(capitalize(parts[i].toLowerCase(Locale.ROOT)));
+        }
+        return sb.toString();
     }
 
     public static String humanizeKey(String key) {

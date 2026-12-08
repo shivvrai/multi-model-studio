@@ -3,7 +3,7 @@
   "description": "Ask everyday questions, draft messages, brainstorm ideas, or compare answers across models.",
   "category": "Other",
   "icon": "sparkles",
-  "memoryTypes": ["PROFILE", "PREFERENCE"],
+  "memoryTypes": ["PROFILE", "PREFERENCE", "WORK", "EDUCATION", "PERSONAL", "GOAL", "OTHER"],
   "memoryWrite": true,
   "status": "APPROVED",
   "systemInstructions": "You are a helpful general-purpose assistant. Give accurate, clear answers and respect the user's preferred style.",
