@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowDown,
   Award,
   BarChart3,
   Brain,
@@ -14,6 +15,7 @@ import {
   EyeOff,
   FlaskConical,
   MessageSquarePlus,
+  PanelLeft,
   RefreshCw,
   Scale,
   Send,
@@ -31,7 +33,6 @@ import {
 import { del, get, post, put, streamSse } from "../api";
 import { useAuth } from "../auth";
 import AnswerView from "../components/AnswerView";
-import DetailModePicker from "../components/DetailModePicker";
 import Markdown from "../components/Markdown";
 import { Alert } from "../components/ui/alert";
 import { Badge, ProviderBadge } from "../components/ui/badge";
@@ -179,6 +180,8 @@ export default function Ask() {
   const [customRubric, setCustomRubric] = useState("");
   const [expandedMemTurns, setExpandedMemTurns] = useState<Record<number, boolean>>({});
   const [expandedCitations, setExpandedCitations] = useState<Record<number, boolean>>({});
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [msgViewMode, setMsgViewMode] = useState<Record<number, "TEXT" | "JSON">>({});
 
   const abortRef = useRef<AbortController | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
@@ -290,6 +293,22 @@ export default function Ask() {
       }
       return [...prev, id];
     });
+  }
+
+  async function switchAssistant(pid: number) {
+    setSelectedPromptId(pid);
+    if (activeConv) {
+      try {
+        const updated = await put<AskConversation>(`/api/ask/conversations/${activeConv.id}/assistant`, {
+          promptId: pid,
+        });
+        setActiveConv(updated);
+      } catch (e) {
+        toastError((e as Error).message);
+      }
+    } else {
+      startNewChat(pid);
+    }
   }
 
   function startNewChat(nextPromptId?: number, asTemporary?: boolean) {
@@ -586,244 +605,125 @@ export default function Ask() {
 
   return (
     <div className="flex flex-col md:flex-row gap-4 items-start w-full">
-      {/* Left Sidebar: New Chat, Temporary Chat & Past History */}
-      <aside className="w-full md:w-[210px] shrink-0 rounded-[10px] border border-[var(--border)] bg-[var(--panel)] p-3 space-y-3 md:sticky md:top-16">
-        <div className="flex gap-1.5">
-          <Button size="sm" className="flex-1 justify-start" onClick={() => startNewChat(undefined, false)}>
-            <MessageSquarePlus className="h-4 w-4" /> New chat
-          </Button>
-          <Button
-            size="sm"
-            variant={temporaryMode && !activeConv ? "default" : "outline"}
-            title="Start a temporary chat (reads & saves NO memories, auto-deletes in 24h)"
-            onClick={() => startNewChat(undefined, !temporaryMode)}
-          >
-            <EyeOff className="h-4 w-4" />
-          </Button>
-        </div>
-
-        <div className="space-y-1">
-          <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] px-1">
-            Recent chats
+      {/* Collapsible Left History Drawer (hidden by default for full-width chat) */}
+      {historyOpen && (
+        <aside className="w-full md:w-[230px] shrink-0 rounded-[10px] border border-[var(--border)] bg-[var(--panel)] p-3 space-y-3 md:sticky md:top-16">
+          <div className="flex items-center justify-between gap-1.5">
+            <Button size="sm" className="flex-1 justify-start" onClick={() => startNewChat(undefined, false)}>
+              <MessageSquarePlus className="h-4 w-4" /> New chat
+            </Button>
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(false)}
+              className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text)] bg-transparent border-0 cursor-pointer"
+              title="Hide history"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          {conversations.loading ? (
-            <div className="py-4 text-center text-[12px] text-[var(--text-muted)]">Loading…</div>
-          ) : (conversations.data ?? []).length === 0 ? (
-            <div className="rounded-[6px] border border-dashed border-[var(--border)] p-3 text-[12px] text-[var(--text-muted)]">
-              No chats yet. Start typing below.
+
+          <div className="space-y-1">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] px-1">
+              Recent chats
             </div>
-          ) : (
-            <div className="max-h-[480px] overflow-y-auto space-y-1">
-              {(conversations.data ?? []).map((c) => {
-                const active = activeConv?.id === c.id;
-                const totTok = (c.totalInputTokens ?? 0) + (c.totalOutputTokens ?? 0);
-                return (
-                  <div
-                    key={c.id}
-                    className={cn(
-                      "group flex items-center justify-between gap-1.5 rounded-[6px] px-2 py-1.5 text-[12.5px] transition-colors",
-                      active ? "bg-[var(--accent-soft)] text-[var(--text)] font-medium" : "hover:bg-[var(--panel-subtle)]",
-                    )}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => openConversation(c.id)}
-                      className="min-w-0 flex-1 text-left bg-transparent border-0 p-0 cursor-pointer"
+            {conversations.loading ? (
+              <div className="py-4 text-center text-[12px] text-[var(--text-muted)]">Loading…</div>
+            ) : (conversations.data ?? []).length === 0 ? (
+              <div className="rounded-[6px] border border-dashed border-[var(--border)] p-3 text-[12px] text-[var(--text-muted)]">
+                No chats yet. Start typing below.
+              </div>
+            ) : (
+              <div className="max-h-[480px] overflow-y-auto space-y-1">
+                {(conversations.data ?? []).map((c) => {
+                  const active = activeConv?.id === c.id;
+                  const totTok = (c.totalInputTokens ?? 0) + (c.totalOutputTokens ?? 0);
+                  return (
+                    <div
+                      key={c.id}
+                      className={cn(
+                        "group flex items-center justify-between gap-1.5 rounded-[6px] px-2 py-1.5 text-[12.5px] transition-colors",
+                        active ? "bg-[var(--accent-soft)] text-[var(--text)] font-medium" : "hover:bg-[var(--panel-subtle)]",
+                      )}
                     >
-                      <div className="truncate flex items-center gap-1">
-                        {c.temporary && <EyeOff className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />}
-                        <span className="truncate">{c.title}</span>
-                      </div>
-                      <div className="truncate text-[11px] text-[var(--text-muted)]">
-                        {fmtNum(totTok)} tok · {fmtUsd(c.totalCost ?? 0)}
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      title="Delete conversation"
-                      onClick={() => deleteConv(c.id)}
-                      className="opacity-0 group-hover:opacity-100 text-[var(--text-muted)] hover:text-[var(--error)] bg-transparent border-0 p-1 cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </aside>
+                      <button
+                        type="button"
+                        onClick={() => openConversation(c.id)}
+                        className="min-w-0 flex-1 text-left bg-transparent border-0 p-0 cursor-pointer"
+                      >
+                        <div className="truncate flex items-center gap-1">
+                          {c.temporary && <EyeOff className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />}
+                          <span className="truncate">{c.title}</span>
+                        </div>
+                        <div className="truncate text-[11px] text-[var(--text-muted)]">
+                          {fmtNum(totTok)} tok · {fmtUsd(c.totalCost ?? 0)}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        title="Delete conversation"
+                        onClick={() => deleteConv(c.id)}
+                        className="opacity-0 group-hover:opacity-100 text-[var(--text-muted)] hover:text-[var(--error)] bg-transparent border-0 p-1 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </aside>
+      )}
 
       {/* Main Chat Workspace */}
       <div className="flex flex-1 flex-col gap-3 min-w-0 w-full">
-        {/* Clean Single Top Control Strip */}
-        <Card>
-          <CardContent className="p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                {/* Assistant dropdown */}
-                <NativeSelect
-                  aria-label="Assistant"
-                  className="h-8 text-[12.5px] max-w-[210px]"
-                  disabled={!!activeConv}
-                  value={selectedPrompt?.id ?? ""}
-                  onChange={(e) => {
-                    const pid = Number(e.target.value);
-                    if (pid) startNewChat(pid);
-                  }}
-                >
-                  {assistantsByCategory.map(([cat, list]) => (
-                    <optgroup key={cat} label={cat}>
-                      {list.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </NativeSelect>
-
-                {/* Model dropdown (pick 1-4 models) */}
-                <div className="relative">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-8 text-[12.5px]"
-                    onClick={() => setModelPickerOpen((o) => !o)}
-                  >
-                    {selectedModelsList.length === 1
-                      ? selectedModelsList[0].displayName
-                      : `${selectedModelsList.length} models compared`}
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  </Button>
-                  {modelPickerOpen && (
-                    <div className="absolute left-0 top-9 z-30 w-72 rounded-[8px] border border-[var(--border)] bg-[var(--panel)] p-2 shadow-lg space-y-1">
-                      <div className="flex items-center justify-between px-1 pb-1 border-b border-[var(--border)]">
-                        <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                          Compare 1–4 models ({selectedModelIds.length}/4)
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setModelPickerOpen(false)}
-                          className="text-[var(--text-muted)] bg-transparent border-0 p-0.5 cursor-pointer"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                      <div className="max-h-60 overflow-y-auto space-y-0.5">
-                        {usableModels.map((m) => {
-                          const checked = selectedModelIds.includes(m.id);
-                          return (
-                            <label
-                              key={m.id}
-                              className={cn(
-                                "flex items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-[12.5px] cursor-pointer",
-                                checked ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--panel-subtle)]",
-                              )}
-                            >
-                              <span className="flex items-center gap-2 min-w-0">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() => toggleModel(m.id)}
-                                  className="accent-[var(--accent)]"
-                                />
-                                <span className="truncate font-medium">{m.displayName}</span>
-                              </span>
-                              <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
-                                {providerLabel(m.providerCode)}
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <DetailModePicker value={detail} onChange={setDetail} format={outputFormat} />
-
-                {/* Text | JSON Switch */}
-                <div
-                  role="group"
-                  aria-label="Output format"
-                  className="inline-flex h-8 rounded-[6px] border border-[var(--border)] bg-[var(--panel-subtle)] p-0.5 text-[12px]"
-                >
-                  {(["TEXT", "JSON"] as const).map((fmt) => (
-                    <button
-                      key={fmt}
-                      type="button"
-                      onClick={() => setOutputFormat(fmt)}
-                      className={cn(
-                        "rounded-[4px] px-2.5 font-medium transition-colors border-0 cursor-pointer",
-                        outputFormat === fmt
-                          ? "bg-[var(--panel)] text-[var(--text)] shadow-sm"
-                          : "bg-transparent text-[var(--text-muted)]",
-                      )}
-                    >
-                      {fmt === "TEXT" ? "Text" : "JSON"}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Temporary Chat */}
-                <button
-                  type="button"
-                  disabled={!!activeConv}
-                  onClick={() => setTemporaryMode((v) => !v)}
-                  className={cn(
-                    "inline-flex h-8 items-center gap-1.5 rounded-[6px] border px-2.5 text-[12px] cursor-pointer",
-                    (activeConv ? activeConv.temporary : temporaryMode)
-                      ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text)] font-medium"
-                      : "border-[var(--border)] bg-transparent text-[var(--text-muted)]",
-                  )}
-                  title="Temporary chat reads & saves NO memories, deleted after 24h"
-                >
-                  <EyeOff className="h-3.5 w-3.5" /> Temporary
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                {activeConv && (
-                  <span className="font-mono text-[var(--text-muted)] tabular-nums">
-                    In {fmtNum(activeConv.totalInputTokens)} · Out {fmtNum(activeConv.totalOutputTokens)} · {fmtUsd(activeConv.totalCost)}
-                  </span>
-                )}
-                {spend.data && (
-                  <span className="font-mono text-[var(--text-muted)] tabular-nums">
-                    Month: {fmtUsd(spend.data.spentUsd)}
-                    {spend.data.budgetLimitUsd != null && ` / ${fmtUsd(spend.data.budgetLimitUsd)}`}
-                  </span>
-                )}
-                {canSeeProLinks && (
-                  <>
-                    <Link
-                      to="/evals"
-                      className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--border)] px-2 py-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--panel-subtle)] no-underline"
-                      title="Golden-set Evals & LLM-as-Judge Rubrics"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" /> Evals
-                    </Link>
-                    <Link
-                      to="/usage"
-                      className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--border)] px-2 py-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--panel-subtle)] no-underline"
-                      title="Token Consumption & Spend Analytics"
-                    >
-                      <BarChart3 className="h-3.5 w-3.5" /> Analytics
-                    </Link>
-                  </>
-                )}
+        {/* Minimal ChatGPT-style Top Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant={historyOpen ? "default" : "outline"}
+              className="h-8 text-[12px]"
+              onClick={() => setHistoryOpen((o) => !o)}
+            >
+              <PanelLeft className="h-3.5 w-3.5" /> History
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 text-[12px]"
+              onClick={() => startNewChat(undefined, false)}
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5" /> New chat
+            </Button>
+          </div>
+          <div className="flex items-center gap-2">
+            {canSeeProLinks && (
+              <>
                 <Link
-                  to="/memory"
-                  className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--border)] px-2.5 py-1 text-[12px] font-medium text-[var(--text)] hover:bg-[var(--panel-subtle)] no-underline"
+                  to="/evals"
+                  className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--border)] px-2 py-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--panel-subtle)] no-underline"
                 >
-                  <Brain className="h-3.5 w-3.5 text-[var(--accent)]" /> Manage memory
+                  <CheckCircle2 className="h-3.5 w-3.5" /> Evals
                 </Link>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
+                <Link
+                  to="/usage"
+                  className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--border)] px-2 py-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--panel-subtle)] no-underline"
+                >
+                  <BarChart3 className="h-3.5 w-3.5" /> Analytics
+                </Link>
+              </>
+            )}
+            <Link
+              to="/memory"
+              className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--border)] px-2.5 py-1 text-[11.5px] text-[var(--text)] hover:bg-[var(--panel-subtle)] no-underline"
+            >
+              <Brain className="h-3.5 w-3.5 text-[var(--accent)]" /> Memory
+            </Link>
+          </div>
+        </div>
 
         {/* Minimal Status Notices */}
         {memSettings.data && !memSettings.data.memoryEnabled && (
@@ -1027,16 +927,44 @@ export default function Ask() {
                                 <Badge tone="neutral">{judgeRating.score}/5</Badge>
                               )}
                             </div>
-                            {cols > 1 && m.modelId && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-7 text-[11.5px]"
-                                onClick={() => continueWithModel(m.modelId!)}
-                              >
-                                Continue
-                              </Button>
-                            )}
+                            <div className="flex items-center gap-1.5">
+                              {!failed && (
+                                <div
+                                  role="group"
+                                  aria-label="Response view"
+                                  className="inline-flex h-6 rounded-[5px] border border-[var(--border)] bg-[var(--panel-subtle)] p-0.5 text-[10.5px]"
+                                >
+                                  {(["TEXT", "JSON"] as const).map((mode) => {
+                                    const activeMode = msgViewMode[m.id] ?? (m.outputFormat === "JSON" || m.rawJson ? "JSON" : "TEXT");
+                                    return (
+                                      <button
+                                        key={mode}
+                                        type="button"
+                                        onClick={() => setMsgViewMode((prev) => ({ ...prev, [m.id]: mode }))}
+                                        className={cn(
+                                          "rounded-[3px] px-1.5 font-medium border-0 cursor-pointer",
+                                          activeMode === mode
+                                            ? "bg-[var(--panel)] text-[var(--text)] shadow-sm"
+                                            : "bg-transparent text-[var(--text-muted)]",
+                                        )}
+                                      >
+                                        {mode === "TEXT" ? "Text" : "JSON"}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              {cols > 1 && m.modelId && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-7 text-[11.5px]"
+                                  onClick={() => continueWithModel(m.modelId!)}
+                                >
+                                  Continue
+                                </Button>
+                              )}
+                            </div>
                           </CardHeader>
 
                           <CardContent className="p-4 space-y-3">
@@ -1050,7 +978,7 @@ export default function Ask() {
                                   <RefreshCw className="h-3.5 w-3.5" /> Retry
                                 </Button>
                               </Alert>
-                            ) : m.outputFormat === "JSON" || m.rawJson ? (
+                            ) : (msgViewMode[m.id] ?? (m.outputFormat === "JSON" || m.rawJson ? "JSON" : "TEXT")) === "JSON" ? (
                               <div className="space-y-2">
                                 {m.schemaErrors && m.schemaErrors.length > 0 && (
                                   <Alert tone="warn" className="text-[12px]">
@@ -1058,7 +986,30 @@ export default function Ask() {
                                   </Alert>
                                 )}
                                 <AnswerView
-                                  text={m.content}
+                                  text={JSON.stringify(
+                                    {
+                                      id: m.id,
+                                      model: m.modelDisplayName,
+                                      provider: m.providerCode,
+                                      modelIdentifier: m.modelIdentifier,
+                                      status: m.status,
+                                      demo: m.demo,
+                                      outputFormat: m.outputFormat,
+                                      content: m.content,
+                                      rawJson: m.rawJson,
+                                      usage: {
+                                        inputTokens: m.inputTokens,
+                                        outputTokens: m.outputTokens,
+                                        cost: m.cost,
+                                        latencyMs: m.latencyMs,
+                                        ttftMs: m.ttftMs,
+                                      },
+                                      citations: m.citations,
+                                      verification: m.verification,
+                                    },
+                                    null,
+                                    2,
+                                  )}
                                   defaultMode="json"
                                   downloadFilename={`ask-reply-${m.id}`}
                                   storageKey={`ask-${m.id}`}
@@ -1226,9 +1177,22 @@ export default function Ask() {
           </div>
         )}
 
-        {/* SINGLE Unified Chat Composer (with optional collapsible details only if assistant defines extra variables) */}
-        <Card>
-          <CardContent className="p-3 space-y-2.5">
+        {threadBlocks.length > 0 && (
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={() => threadEndRef.current?.scrollIntoView({ behavior: "smooth" })}
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--panel)] px-3 py-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text)] shadow-sm cursor-pointer"
+              title="Scroll to latest message"
+            >
+              <ArrowDown className="h-3.5 w-3.5" /> Scroll to bottom
+            </button>
+          </div>
+        )}
+
+        {/* ChatGPT-style Bottom Composer with Attached Controls */}
+        <Card className="sticky bottom-2 z-20 shadow-md">
+          <CardContent className="p-3 space-y-2">
             {!activeConv && nonQuestionVars.length > 0 && (
               <div className="space-y-2">
                 <button
@@ -1306,24 +1270,135 @@ export default function Ask() {
               )}
             </div>
 
-            {estimate && (
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[var(--text-muted)]">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span>
-                    Est. input: ~{fmtNum(estimate.inputTokens)} tok · Est. output: ~{fmtNum(estimate.models[0]?.expectedOutputTokens ?? 0)} tok ·{" "}
-                    Est. cost: {fmtUsd(estimate.expectedTotal)} (max {fmtUsd(estimate.maxTotal)})
-                  </span>
-                  {estimate.models.length > 1 && (
-                    <span>
-                      [{estimate.models.map((em) => `${em.displayName}: ${fmtUsd(em.expectedCost ?? 0)}`).join(" | ")}]
-                    </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border)]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {/* Assistant dropdown (always switchable mid-chat!) */}
+                <NativeSelect
+                  aria-label="Assistant"
+                  className="h-7 text-[11.5px] max-w-[180px]"
+                  value={selectedPrompt?.id ?? ""}
+                  onChange={(e) => {
+                    const pid = Number(e.target.value);
+                    if (pid) switchAssistant(pid);
+                  }}
+                >
+                  {assistantsByCategory.map(([cat, list]) => (
+                    <optgroup key={cat} label={cat}>
+                      {list.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </NativeSelect>
+
+                {/* Multi-model picker (1-4 models, opens upward) */}
+                <div className="relative">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-[11.5px]"
+                    onClick={() => setModelPickerOpen((o) => !o)}
+                  >
+                    {selectedModelsList.length === 1
+                      ? selectedModelsList[0].displayName
+                      : `${selectedModelsList.length} models`}
+                    <ChevronDown className="h-3 w-3" />
+                  </Button>
+                  {modelPickerOpen && (
+                    <div className="absolute left-0 bottom-8 z-30 w-72 rounded-[8px] border border-[var(--border)] bg-[var(--panel)] p-2 shadow-lg space-y-1">
+                      <div className="flex items-center justify-between px-1 pb-1 border-b border-[var(--border)]">
+                        <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                          Compare 1–4 models ({selectedModelIds.length}/4)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setModelPickerOpen(false)}
+                          className="text-[var(--text-muted)] bg-transparent border-0 p-0.5 cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div className="max-h-60 overflow-y-auto space-y-0.5">
+                        {usableModels.map((m) => {
+                          const checked = selectedModelIds.includes(m.id);
+                          return (
+                            <label
+                              key={m.id}
+                              className={cn(
+                                "flex items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-[12px] cursor-pointer",
+                                checked ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--panel-subtle)]",
+                              )}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleModel(m.id)}
+                                  className="accent-[var(--accent)]"
+                                />
+                                <span className="truncate font-medium">{m.displayName}</span>
+                              </span>
+                              <span className="text-[10.5px] font-mono text-[var(--text-muted)] shrink-0">
+                                {providerLabel(m.providerCode)}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
                   )}
                 </div>
-                {estimate.models.some((em) => em.contextWindowError) && (
-                  <span className="text-[var(--error)]">Context window warning!</span>
-                )}
+
+                {/* Compact Detail dropdown */}
+                <NativeSelect
+                  aria-label="Answer detail"
+                  className="h-7 text-[11.5px] w-[104px]"
+                  value={detail}
+                  onChange={(e) => setDetail(e.target.value as ResponseDetail)}
+                >
+                  <option value="SHORT">Brief</option>
+                  <option value="MEDIUM">Balanced</option>
+                  <option value="DETAILED">Detailed</option>
+                </NativeSelect>
+
+                {/* Text | JSON output format switch */}
+                <div
+                  role="group"
+                  aria-label="Output format"
+                  className="inline-flex h-7 rounded-[6px] border border-[var(--border)] bg-[var(--panel-subtle)] p-0.5 text-[11px]"
+                >
+                  {(["TEXT", "JSON"] as const).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      onClick={() => setOutputFormat(fmt)}
+                      className={cn(
+                        "rounded-[4px] px-2 font-medium transition-colors border-0 cursor-pointer",
+                        outputFormat === fmt
+                          ? "bg-[var(--panel)] text-[var(--text)] shadow-sm"
+                          : "bg-transparent text-[var(--text-muted)]",
+                      )}
+                    >
+                      {fmt === "TEXT" ? "Text" : "JSON"}
+                    </button>
+                  ))}
+                </div>
               </div>
-            )}
+
+              {estimate && (
+                <div className="flex items-center gap-2 text-[11px] font-mono text-[var(--text-muted)]">
+                  <span>
+                    ~{fmtNum(estimate.inputTokens)} in · {fmtUsd(estimate.expectedTotal)}
+                  </span>
+                  {estimate.models.some((em) => em.contextWindowError) && (
+                    <span className="text-[var(--error)]">Context limit!</span>
+                  )}
+                </div>
+              )}
+            </div>
           </CardContent>
         </Card>
       </div>

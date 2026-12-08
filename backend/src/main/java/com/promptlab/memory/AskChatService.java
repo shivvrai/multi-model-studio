@@ -193,6 +193,15 @@ public class AskChatService {
     }
 
     @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
+    public AskConversationSummary setAssistant(AuthUser u, long conversationId, long promptId) {
+        requireOwnedConversation(u, conversationId);
+        requireApprovedPrompt(u, promptId);
+        jdbc.sql("UPDATE ask_conversations SET prompt_id = ?, updated_at = now() WHERE id = ? AND user_id = ?")
+                .param(promptId).param(conversationId).param(u.id()).update();
+        return getConversation(u, conversationId);
+    }
+
+    @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
     public StartResponse startConversation(AuthUser u, StartRequest req) {
         if (req == null || req.promptId() == null) {
             throw ApiException.badRequest("promptId is required");

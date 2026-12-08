@@ -27,6 +27,7 @@ public class AskChatController {
     }
 
     public record PrimaryModelRequest(long modelId) {}
+    public record AssistantRequest(long promptId) {}
     public record RetryRequest(String responseDetail, String outputFormat) {}
     public record RatingRequest(Integer vote) {}
     public record JudgeTurnRequest(Long judgeModelId, String rubric) {}
@@ -79,6 +80,13 @@ public class AskChatController {
     @Operation(summary = "Set the primary model for continuing a conversation")
     public AskConversationSummary setPrimaryModel(@PathVariable long id, @RequestBody PrimaryModelRequest req) {
         return chat.setPrimaryModel(CurrentUser.get(), id, req.modelId());
+    }
+
+    @PutMapping("/conversations/{id}/assistant")
+    @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
+    @Operation(summary = "Switch the active assistant (system prompt & memory scope) in a conversation")
+    public AskConversationSummary setAssistant(@PathVariable long id, @RequestBody AssistantRequest req) {
+        return chat.setAssistant(CurrentUser.get(), id, req.promptId());
     }
 
     @DeleteMapping("/conversations/{id}")
