@@ -51,6 +51,8 @@ import type {
   EvalSuiteDetail,
   GoldenItem,
   Model,
+  Page,
+  Prompt,
 } from "../types";
 import { Badge, Empty, ErrorBox, NoModels, Spinner, download, fmtDate, fmtNum, fmtUsd, useLoad } from "../ui";
 
@@ -263,8 +265,11 @@ function NewSession({
   const { has } = useAuth();
   const toast = useToast();
   const usable = models.filter((m) => m.usable);
+  const promptsLoad = useLoad(() => get<Page<Prompt>>("/api/prompts", { size: 100 }), []);
+  const executablePrompts = (promptsLoad.data?.items ?? []).filter((p) => p.canExecute);
   const [picked, setPicked] = useState<number[]>([]);
   const [judge, setJudge] = useState<number | "">("");
+  const [promptId, setPromptId] = useState<number | "">("");
   const [system, setSystem] = useState("");
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -314,6 +319,31 @@ function NewSession({
         )}
 
         <div>
+          <Label htmlFor="cmp-new-prompt">Linked prompt (optional)</Label>
+          <NativeSelect
+            id="cmp-new-prompt"
+            value={promptId}
+            onChange={(e) => {
+              const pid = e.target.value ? Number(e.target.value) : "";
+              setPromptId(pid);
+              if (pid !== "") {
+                const chosen = executablePrompts.find((p) => p.id === pid);
+                if (chosen?.currentVersion && !system.trim()) {
+                  setSystem(chosen.currentVersion.systemInstructions);
+                }
+              }
+            }}
+          >
+            <option value="">— No linked prompt (custom system prompt) —</option>
+            {executablePrompts.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} (v{p.currentVersion?.versionNumber}, {p.status.toLowerCase()})
+              </option>
+            ))}
+          </NativeSelect>
+        </div>
+
+        <div>
           <Label htmlFor="cmp-new-system">System prompt (optional, sent to every model)</Label>
           <Textarea
             id="cmp-new-system"
@@ -336,6 +366,7 @@ function NewSession({
                 const s = await post<CompareSession>("/api/compare-chats", {
                   modelIds: picked,
                   judgeModelId: judge || null,
+                  promptId: promptId === "" ? null : promptId,
                   systemPrompt: system,
                 });
                 toast.success("Comparison created");
@@ -386,11 +417,14 @@ function Session({
   const [sending, setSending] = useState(false);
   const [statsTick, setStatsTick] = useState(0);
 
-  // Per-reply inline edit state
+  // Per-reply inline edit & feedback comment state
   const [editingReplyId, setEditingReplyId] = useState<number | null>(null);
   const [replyDraft, setReplyDraft] = useState("");
   const [savingReply, setSavingReply] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [commentReplyId, setCommentReplyId] = useState<number | null>(null);
+  const [commentDraft, setCommentDraft] = useState("");
+  const [savingComment, setSavingComment] = useState(false);
 
   // Per-turn "My Answer" inline edit state (in the extra window)
   const [editingTurnId, setEditingTurnId] = useState<number | null>(null);
@@ -551,13 +585,19 @@ function Session({
     }
   }
 
-  async function rateReply(r: CompareReply, rating: number) {
+  async function rateReply(r: CompareReply, rating: number, comment?: string | null) {
     setErr(null);
     try {
-      updateReply(await put<CompareReply>(`/api/compare-chats/answers/${r.id}/rating`, { rating }));
+      const updated = await put<CompareReply>(`/api/compare-chats/answers/${r.id}/rating`, {
+        rating,
+        comment: comment ?? null,
+      });
+      updateReply(updated);
       setStatsTick((x) => x + 1);
+      return updated;
     } catch (e) {
       setErr(e);
+      return null;
     }
   }
 
@@ -581,6 +621,7 @@ function Session({
                 {session.title}
               </h3>
               {session.archived && <Badge value="ARCHIVED" />}
+              {session.promptName && <UiBadge tone="accent">Prompt: {session.promptName}</UiBadge>}
               {session.ownerName && <UiBadge tone="muted">{session.ownerName}</UiBadge>}
               {judgeModel ? (
                 <>
@@ -967,7 +1008,10 @@ function Session({
                                       r.userRating === 1 && "bg-[var(--success-soft)] text-[var(--success)]"
                                     )}
                                     title="Thumbs up"
-                                    onClick={() => void rateReply(r, r.userRating === 1 ? 0 : 1)}
+                                    onClick={() => {
+                                      if (commentReplyId === r.id) setCommentReplyId(null);
+                                      void rateReply(r, r.userRating === 1 ? 0 : 1, null);
+                                    }}
                                   >
                                     <ThumbsUp className="h-3.5 w-3.5" />
                                   </Button>
@@ -981,7 +1025,16 @@ function Session({
                                       r.userRating === -1 && "bg-[var(--error-soft)] text-[var(--error)]"
                                     )}
                                     title="Thumbs down"
-                                    onClick={() => void rateReply(r, r.userRating === -1 ? 0 : -1)}
+                                    onClick={() => {
+                                      if (r.userRating === -1) {
+                                        if (commentReplyId === r.id) setCommentReplyId(null);
+                                        void rateReply(r, 0, null);
+                                      } else {
+                                        setCommentReplyId(r.id);
+                                        setCommentDraft(r.userComment ?? "");
+                                        void rateReply(r, -1, r.userComment ?? null);
+                                      }
+                                    }}
                                   >
                                     <ThumbsDown className="h-3.5 w-3.5" />
                                   </Button>
@@ -1022,6 +1075,78 @@ function Session({
                                     <span>{fmtUsd(r.usage.totalCost)}</span>
                                   )}
                                 </div>
+                              </div>
+                            )}
+
+                            {r.status === "COMPLETE" && r.userRating === -1 && commentReplyId === r.id && (
+                              <div className="space-y-1.5 rounded-[6px] border border-[var(--border)] bg-[var(--panel-subtle)] p-2">
+                                <Textarea
+                                  rows={2}
+                                  maxLength={500}
+                                  disabled={session.archived || savingComment}
+                                  value={commentDraft}
+                                  onChange={(e) => setCommentDraft(e.target.value.slice(0, 500))}
+                                  placeholder="What went wrong or could be improved? (optional, max 500 chars)"
+                                  className="text-[12px]"
+                                />
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                                    {commentDraft.length}/500
+                                  </span>
+                                  <div className="flex items-center gap-1.5">
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-6 px-2 text-[11px]"
+                                      onClick={() => setCommentReplyId(null)}
+                                    >
+                                      Done
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      disabled={session.archived || savingComment || commentDraft.length > 500}
+                                      className="h-6 px-2 text-[11px]"
+                                      onClick={async () => {
+                                        setSavingComment(true);
+                                        const res = await rateReply(r, -1, commentDraft);
+                                        setSavingComment(false);
+                                        if (res) {
+                                          setCommentReplyId(null);
+                                          toast.success("Feedback note saved");
+                                        }
+                                      }}
+                                    >
+                                      {savingComment ? "Saving…" : "Save note"}
+                                    </Button>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+
+                            {r.status === "COMPLETE" && r.userRating === -1 && commentReplyId !== r.id && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--error)]/25 bg-[var(--error-soft)]/30 px-2.5 py-1.5 text-[11.5px]">
+                                <span className="min-w-0 flex-1 text-[var(--text)]">
+                                  {r.userComment ? (
+                                    <>
+                                      <span className="font-medium text-[var(--error)]">Feedback:</span> {r.userComment}
+                                    </>
+                                  ) : (
+                                    <span className="text-[var(--text-muted)]">Thumbs down recorded</span>
+                                  )}
+                                </span>
+                                {!session.archived && (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-6 px-2 text-[11px]"
+                                    onClick={() => {
+                                      setCommentReplyId(r.id);
+                                      setCommentDraft(r.userComment ?? "");
+                                    }}
+                                  >
+                                    {r.userComment ? "Edit note" : "Add note"}
+                                  </Button>
+                                )}
                               </div>
                             )}
                           </div>
@@ -1941,7 +2066,10 @@ function SessionSettings({
 }) {
   const toast = useToast();
   const s = detail.session;
+  const promptsLoad = useLoad(() => get<Page<Prompt>>("/api/prompts", { size: 100 }), []);
+  const executablePrompts = (promptsLoad.data?.items ?? []).filter((p) => p.canExecute);
   const [title, setTitle] = useState(s.title);
+  const [promptId, setPromptId] = useState<number | "">(s.promptId ?? "");
   const [system, setSystem] = useState(s.systemPrompt);
   const [picked, setPicked] = useState<number[]>(s.modelIds);
   const [judge, setJudge] = useState<number | "">(s.judgeModelId ?? "");
@@ -1959,6 +2087,8 @@ function SessionSettings({
         modelIds: picked,
         judgeModelId: judge === "" ? undefined : judge,
         clearJudge: judge === "",
+        promptId: promptId === "" ? undefined : promptId,
+        clearPrompt: promptId === "",
         ...extra,
       });
       setSaved(true);
@@ -2009,6 +2139,32 @@ function SessionSettings({
           {usable.map((m) => (
             <option key={m.id} value={m.id}>
               {m.displayName} ({m.providerCode})
+            </option>
+          ))}
+        </NativeSelect>
+      </div>
+
+      <div>
+        <Label htmlFor="cmp-set-prompt">Linked prompt (optional)</Label>
+        <NativeSelect
+          id="cmp-set-prompt"
+          disabled={s.archived}
+          value={promptId}
+          onChange={(e) => {
+            const pid = e.target.value ? Number(e.target.value) : "";
+            setPromptId(pid);
+            if (pid !== "") {
+              const chosen = executablePrompts.find((p) => p.id === pid);
+              if (chosen?.currentVersion && !system.trim()) {
+                setSystem(chosen.currentVersion.systemInstructions);
+              }
+            }
+          }}
+        >
+          <option value="">— No linked prompt —</option>
+          {executablePrompts.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name} (v{p.currentVersion?.versionNumber}, {p.status.toLowerCase()})
             </option>
           ))}
         </NativeSelect>

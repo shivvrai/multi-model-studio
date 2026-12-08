@@ -20,16 +20,16 @@ public class CompareChatController {
 
     public CompareChatController(CompareChatService svc) { this.svc = svc; }
 
-    public record CreateRequest(@Size(max = 200) String title, String systemPrompt, List<Long> modelIds, Long judgeModelId) {}
+    public record CreateRequest(@Size(max = 200) String title, String systemPrompt, List<Long> modelIds, Long judgeModelId, Long promptId) {}
     public record UpdateRequest(@Size(max = 200) String title, String systemPrompt, List<Long> modelIds, Long judgeModelId,
-                                Boolean clearJudge, Boolean archived) {}
+                                Boolean clearJudge, Boolean archived, Long promptId, Boolean clearPrompt) {}
     public record AskRequest(@NotBlank String question) {}
     public record JudgeRequest(Long judgeModelId) {}
     public record BestRequest(Long modelId) {}
     public record EditReplyRequest(String content, Boolean reset) {}
     public record GoldenRequest(String goldenAnswer, Long bestModelId) {}
     public record ManualGoldenRequest(@NotBlank String question, @NotBlank String referenceAnswer) {}
-    public record RatingRequest(Integer rating) {}
+    public record RatingRequest(Integer rating, @Size(max = 500) String comment) {}
     public record ExportRequest(@Size(max = 160) String name, Long sessionId, Boolean allTeam) {}
 
     @GetMapping
@@ -42,7 +42,7 @@ public class CompareChatController {
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Start a compare chat with 2-6 models and an optional judge model")
     public CompareChatService.Session create(@Valid @RequestBody CreateRequest r) {
-        return svc.create(CurrentUser.get(), r.title(), r.systemPrompt(), r.modelIds(), r.judgeModelId());
+        return svc.create(CurrentUser.get(), r.title(), r.systemPrompt(), r.modelIds(), r.judgeModelId(), r.promptId());
     }
 
     @GetMapping("/{id}")
@@ -54,7 +54,7 @@ public class CompareChatController {
     @Operation(summary = "Rename, change models, system prompt or judge, archive or restore")
     public CompareChatService.Session update(@PathVariable long id, @Valid @RequestBody UpdateRequest r) {
         return svc.update(CurrentUser.get(), id, r.title(), r.systemPrompt(), r.modelIds(), r.judgeModelId(),
-                Boolean.TRUE.equals(r.clearJudge()), r.archived());
+                Boolean.TRUE.equals(r.clearJudge()), r.archived(), r.promptId(), Boolean.TRUE.equals(r.clearPrompt()));
     }
 
     @PostMapping("/{id}/turns")
@@ -108,9 +108,9 @@ public class CompareChatController {
     }
 
     @PutMapping("/answers/{replyId}/rating")
-    @Operation(summary = "Thumbs up (1), thumbs down (-1) or clear (0)")
-    public CompareChatService.Reply rate(@PathVariable long replyId, @RequestBody RatingRequest r) {
-        return svc.rate(CurrentUser.get(), replyId, r.rating());
+    @Operation(summary = "Thumbs up (1), thumbs down (-1) with optional comment, or clear (0)")
+    public CompareChatService.Reply rate(@PathVariable long replyId, @Valid @RequestBody RatingRequest r) {
+        return svc.rate(CurrentUser.get(), replyId, r.rating(), r.comment());
     }
 
     @GetMapping("/stats")

@@ -373,6 +373,9 @@ export interface CompareSession {
   systemPrompt: string;
   modelIds: number[];
   judgeModelId: number | null;
+  promptId?: number | null;
+  promptName?: string | null;
+  promptVersionId?: number | null;
   selfJudged: boolean;
   archived: boolean;
   turnCount: number;
@@ -400,6 +403,7 @@ export interface CompareReply {
   judgeScore: number | null;
   judgeReason: string | null;
   userRating: 1 | -1 | null;
+  userComment?: string | null;
   usage: CompareUsage | null;
 }
 

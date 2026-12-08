@@ -30,7 +30,7 @@ public abstract class TestSupport {
     @BeforeEach
     void resetMutableData() {
         jdbc.sql("""
-                TRUNCATE arena_replies, arena_turns, arena_sessions, eval_results, eval_runs, eval_cases, eval_suites,
+                TRUNCATE compare_feedback, arena_replies, arena_turns, arena_sessions, eval_results, eval_runs, eval_cases, eval_suites,
                          cost_records, usage_records, execution_runs, experiments, memories, conversation_messages,
                          conversation_threads RESTART IDENTITY CASCADE""").update();
         jdbc.sql("UPDATE prompts SET current_version_id = NULL").update();

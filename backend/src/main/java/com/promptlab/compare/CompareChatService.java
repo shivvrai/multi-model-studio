@@ -86,13 +86,14 @@ public class CompareChatService {
     // ------------------------------------------------------------------ API shapes
 
     public record Session(long id, long ownerId, String ownerName, String title, String systemPrompt, List<Long> modelIds,
-                          Long judgeModelId, boolean selfJudged, boolean archived, long turnCount, long goldenCount,
+                          Long judgeModelId, Long promptId, String promptName, Long promptVersionId,
+                          boolean selfJudged, boolean archived, long turnCount, long goldenCount,
                           OffsetDateTime createdAt, OffsetDateTime updatedAt) {}
 
     public record Reply(long id, long turnId, long modelId, String providerCode, String modelIdentifier, String modelDisplayName,
                         String status, String content, String originalContent, boolean edited, OffsetDateTime editedAt,
                         String errorMessage, Integer latencyMs, int attempt, boolean demo,
-                        Integer judgeScore, String judgeReason, Integer userRating, Map<String, Object> usage) {}
+                        Integer judgeScore, String judgeReason, Integer userRating, String userComment, Map<String, Object> usage) {}
 
     public record Turn(long id, long sessionId, String question, boolean isManual, Long bestModelId, String goldenSource,
                        String goldenAnswer, OffsetDateTime goldenUpdatedAt, String judgeStatus, Long judgeModelId,
@@ -122,11 +123,12 @@ public class CompareChatService {
     // ------------------------------------------------------------------ row mapping
 
     private static final String SESSION_SELECT = """
-            SELECT s.*, u.display_name AS owner_name,
+            SELECT s.*, u.display_name AS owner_name, p.name AS prompt_name,
                    (SELECT count(*) FROM arena_turns t WHERE t.session_id = s.id AND NOT t.is_manual) AS turn_count,
                    (SELECT count(*) FROM arena_turns t WHERE t.session_id = s.id AND (t.best_model_id IS NOT NULL OR t.golden_answer IS NOT NULL)) AS golden_count
             FROM arena_sessions s
-            JOIN users u ON u.id = s.owner_id""";
+            JOIN users u ON u.id = s.owner_id
+            LEFT JOIN prompts p ON p.id = s.prompt_id""";
 
     private static List<Long> ids(String jsonText) {
         List<Long> out = new ArrayList<>();
@@ -141,7 +143,8 @@ public class CompareChatService {
         boolean selfJudged = jid != null && mids.contains(jid);
         return new Session(rs.getLong("id"), rs.getLong("owner_id"),
                 rs.getString("owner_name"), rs.getString("title"), rs.getString("system_prompt"), mids,
-                jid, selfJudged, rs.getBoolean("archived"), rs.getLong("turn_count"),
+                jid, (Long) rs.getObject("prompt_id"), rs.getString("prompt_name"), (Long) rs.getObject("prompt_version_id"),
+                selfJudged, rs.getBoolean("archived"), rs.getLong("turn_count"),
                 rs.getLong("golden_count"), rs.getObject("created_at", OffsetDateTime.class),
                 rs.getObject("updated_at", OffsetDateTime.class));
     };
@@ -203,28 +206,55 @@ public class CompareChatService {
     }
 
     @Transactional
-    public Session create(AuthUser u, String title, String systemPrompt, List<Long> modelIds, Long judgeModelId) {
+    public Session create(AuthUser u, String title, String systemPrompt, List<Long> modelIds, Long judgeModelId, Long promptId) {
         requireUse(u);
         List<Long> ms = validModels(modelIds);
         if (judgeModelId != null) models.requireUsable(judgeModelId);
+        Long linkedPromptId = null;
+        Long linkedVersionId = null;
+        String sys = systemPrompt;
+        if (promptId != null) {
+            PromptService.Prompt p = prompts.get(u, promptId);
+            if (!p.canExecute()) {
+                throw ApiException.forbidden("You don't have permission to use this prompt in Compare Chat");
+            }
+            linkedPromptId = p.id();
+            if (p.currentVersion() != null) {
+                linkedVersionId = p.currentVersion().id();
+                if (sys == null) sys = p.currentVersion().systemInstructions();
+            }
+        }
         String t = title == null || title.isBlank() ? "New comparison" : title.trim();
         if (t.length() > 200) throw ApiException.badRequest("Title is limited to 200 characters");
         long id = jdbc.sql("""
-                INSERT INTO arena_sessions (owner_id, title, system_prompt, model_ids, judge_model_id) VALUES (?,?,?,?,?) RETURNING id""")
-                .param(u.id()).param(t).param(cleanSystem(systemPrompt)).param(Jsons.jsonb(ms)).param(judgeModelId)
+                INSERT INTO arena_sessions (owner_id, title, system_prompt, model_ids, judge_model_id, prompt_id, prompt_version_id)
+                VALUES (?,?,?,?,?,?,?) RETURNING id""")
+                .param(u.id()).param(t).param(cleanSystem(sys)).param(Jsons.jsonb(ms)).param(judgeModelId)
+                .param(linkedPromptId).param(linkedVersionId)
                 .query(Long.class).single();
         return requireOwned(u, id);
     }
 
     @Transactional
     public Session update(AuthUser u, long id, String title, String systemPrompt, List<Long> modelIds, Long judgeModelId,
-                          boolean clearJudge, Boolean archived) {
+                          boolean clearJudge, Boolean archived, Long promptId, boolean clearPrompt) {
         Session existing = requireOwned(u, id);
         if (existing.archived() && !Boolean.FALSE.equals(archived))
             throw ApiException.badRequest("This comparison is archived");
         if (title != null) {
             if (title.isBlank() || title.length() > 200) throw ApiException.badRequest("Title must be 1-200 characters");
             jdbc.sql("UPDATE arena_sessions SET title = ? WHERE id = ?").param(title.trim()).param(id).update();
+        }
+        if (clearPrompt) {
+            jdbc.sql("UPDATE arena_sessions SET prompt_id = NULL, prompt_version_id = NULL WHERE id = ?").param(id).update();
+        } else if (promptId != null) {
+            PromptService.Prompt p = prompts.get(u, promptId);
+            if (!p.canExecute()) {
+                throw ApiException.forbidden("You don't have permission to use this prompt in Compare Chat");
+            }
+            Long pvId = p.currentVersion() != null ? p.currentVersion().id() : null;
+            jdbc.sql("UPDATE arena_sessions SET prompt_id = ?, prompt_version_id = ? WHERE id = ?")
+                    .param(p.id()).param(pvId).param(id).update();
         }
         if (systemPrompt != null)
             jdbc.sql("UPDATE arena_sessions SET system_prompt = ? WHERE id = ?").param(cleanSystem(systemPrompt)).param(id).update();
@@ -248,31 +278,55 @@ public class CompareChatService {
         ModelInfo judge = s.judgeModelId() == null ? null : models.get(s.judgeModelId());
         List<TurnRow> rows = jdbc.sql("SELECT * FROM arena_turns WHERE session_id = ? AND NOT is_manual ORDER BY id").param(id).query(TURN).list();
         Map<Long, List<ReplyRow>> replies = new HashMap<>();
-        for (ReplyRow r : jdbc.sql("""
+        List<ReplyRow> allReplies = jdbc.sql("""
                 SELECT r.* FROM arena_replies r JOIN arena_turns t ON t.id = r.turn_id WHERE t.session_id = ? AND NOT t.is_manual ORDER BY r.id""")
-                .param(id).query(REPLY).list()) {
+                .param(id).query(REPLY).list();
+        for (ReplyRow r : allReplies) {
             replies.computeIfAbsent(r.turnId(), k -> new ArrayList<>()).add(r);
         }
+        Map<Long, UserVote> votes = feedbackForReplies(allReplies, u.id());
         Map<Long, ModelInfo> cache = new HashMap<>();
         List<Turn> turns = new ArrayList<>();
-        for (TurnRow t : rows) turns.add(toTurn(t, replies.getOrDefault(t.id(), List.of()), cache));
+        for (TurnRow t : rows) turns.add(toTurn(t, replies.getOrDefault(t.id(), List.of()), cache, votes));
         return new SessionDetail(s, ms, judge, turns);
     }
 
-    private Turn toTurn(TurnRow t, List<ReplyRow> rs, Map<Long, ModelInfo> cache) {
+    private record UserVote(Integer vote, String comment) {}
+
+    private Map<Long, UserVote> feedbackForReplies(Collection<ReplyRow> rs, long userId) {
+        if (rs.isEmpty()) return Map.of();
+        List<Long> rids = rs.stream().map(ReplyRow::id).toList();
+        Map<Long, UserVote> out = new HashMap<>();
+        jdbc.sql("SELECT reply_id, vote, comment FROM compare_feedback WHERE user_id = :uid AND reply_id IN (:rids)")
+                .param("uid", userId).param("rids", rids)
+                .query((rsRow, i) -> {
+                    out.put(rsRow.getLong("reply_id"), new UserVote(rsRow.getInt("vote"), rsRow.getString("comment")));
+                    return null;
+                }).list();
+        return out;
+    }
+
+    private Turn toTurn(TurnRow t, List<ReplyRow> rs, Map<Long, ModelInfo> cache, Map<Long, UserVote> votes) {
         List<Reply> out = new ArrayList<>();
-        for (ReplyRow r : rs) out.add(toReply(r, cache));
+        for (ReplyRow r : rs) out.add(toReply(r, cache, votes));
         boolean selfJudged = t.judgeModelId() != null && rs.stream().anyMatch(r -> r.modelId() == t.judgeModelId());
         return new Turn(t.id(), t.sessionId(), t.question(), t.isManual(), t.bestModelId(), t.goldenSource(), t.goldenAnswer(),
                 t.goldenUpdatedAt(), t.judgeStatus(), t.judgeModelId(), t.judgePromptVersion(), selfJudged, t.judgeBestModelId(),
                 t.judgeSummary(), t.judgeError(), t.judgeStatus().equals("NONE") ? null : judgeUsage(t.id()), t.createdAt(), out);
     }
 
-    private Reply toReply(ReplyRow r, Map<Long, ModelInfo> cache) {
+    private Reply toReply(ReplyRow r, Map<Long, ModelInfo> cache, long userId) {
+        return toReply(r, cache, feedbackForReplies(List.of(r), userId));
+    }
+
+    private Reply toReply(ReplyRow r, Map<Long, ModelInfo> cache, Map<Long, UserVote> votes) {
         ModelInfo m = cache.computeIfAbsent(r.modelId(), models::get);
+        UserVote uv = votes.get(r.id());
+        Integer rating = uv != null ? uv.vote() : r.userRating();
+        String comment = uv != null ? uv.comment() : null;
         return new Reply(r.id(), r.turnId(), r.modelId(), m.providerCode(), m.modelIdentifier(), m.displayName(), r.status(),
                 r.content(), r.originalContent(), r.edited(), r.editedAt(), r.errorMessage(), r.latencyMs(), r.attempt(),
-                r.demo(), r.judgeScore(), r.judgeReason(), r.userRating(), replyUsage(r.id()));
+                r.demo(), r.judgeScore(), r.judgeReason(), rating, comment, replyUsage(r.id()));
     }
 
     /** Tokens and cost of every attempt at this answer (a retried answer is billed for each attempt). */
@@ -341,7 +395,7 @@ public class CompareChatService {
     public Turn turn(AuthUser u, long turnId) {
         TurnRow t = requireOwnedTurn(u, turnId);
         List<ReplyRow> rs = jdbc.sql("SELECT * FROM arena_replies WHERE turn_id = ? ORDER BY id").param(turnId).query(REPLY).list();
-        return toTurn(t, rs, new HashMap<>());
+        return toTurn(t, rs, new HashMap<>(), feedbackForReplies(rs, u.id()));
     }
 
     private TurnRow requireOwnedTurn(AuthUser u, long turnId) {
@@ -388,7 +442,7 @@ public class CompareChatService {
                 WHERE id = ? AND ((status = 'RUNNING' AND (started_at IS NULL OR started_at < now() - interval '10 minutes'))
                                   OR (status = 'FAILED' AND ?))""")
                 .param(before.id()).param(retry).update();
-        if (claimed == 0) return toReply(reply(turnId, modelId), new HashMap<>());
+        if (claimed == 0) return toReply(reply(turnId, modelId), new HashMap<>(), u.id());
         ReplyRow r = reply(turnId, modelId);
 
         ModelInfo model;
@@ -396,7 +450,7 @@ public class CompareChatService {
             model = models.requireUsable(modelId);
         } catch (ApiException e) {
             fail(r.id(), e.getMessage(), null, false);
-            return toReply(reply(turnId, modelId), new HashMap<>());
+            return toReply(reply(turnId, modelId), new HashMap<>(), u.id());
         }
         Session s = jdbc.sql(SESSION_SELECT + " WHERE s.id = ?").param(t.sessionId()).query(SESSION).single();
         boolean demo = settings.executionMode(u.workspaceId()).equals("DEMO");
@@ -408,7 +462,7 @@ public class CompareChatService {
         if (ctxError != null) {
             fail(r.id(), "CONTEXT_WINDOW_EXCEEDED: " + ctxError, 0, demo);
             touch(t.sessionId());
-            return toReply(reply(turnId, modelId), new HashMap<>());
+            return toReply(reply(turnId, modelId), new HashMap<>(), u.id());
         }
         ProviderRequest req = new ProviderRequest(model.providerCode(), model.modelIdentifier(), system, history, "TEXT", null, maxOut,
                 model.supportsNativeJsonSchema(), model.supportsJsonMode(), r.attempt());
@@ -441,7 +495,7 @@ public class CompareChatService {
             log.error("Compare chat answer {} failed unexpectedly: {}", r.id(), e.toString());
         }
         touch(t.sessionId());
-        return toReply(reply(turnId, modelId), new HashMap<>());
+        return toReply(reply(turnId, modelId), new HashMap<>(), u.id());
     }
 
     private void fail(long replyId, String error, Integer latency, boolean demo) {
@@ -631,7 +685,7 @@ public class CompareChatService {
             }
         }
         touch(t.sessionId());
-        return toReply(jdbc.sql("SELECT * FROM arena_replies WHERE id = ?").param(replyId).query(REPLY).single(), new HashMap<>());
+        return toReply(jdbc.sql("SELECT * FROM arena_replies WHERE id = ?").param(replyId).query(REPLY).single(), new HashMap<>(), u.id());
     }
 
     /** Sets or edits a preferred/manual golden reference answer on a turn (or clears it when null/blank). */
@@ -679,16 +733,52 @@ public class CompareChatService {
                 "MANUAL", false, null, tr.goldenAnswer(), null, tr.createdAt());
     }
 
-    /** Thumbs up (1), thumbs down (-1) or no rating (0 / null). */
+    /** Thumbs up (1), thumbs down (-1) with optional comment (max 500 chars), or clear (0 / null). */
     @Transactional
-    public Reply rate(AuthUser u, long replyId, Integer rating) {
+    public Reply rate(AuthUser u, long replyId, Integer rating, String comment) {
         ReplyRow r = requireOwnedReply(u, replyId);
         TurnRow t = requireOwnedTurn(u, r.turnId());
+        Session s = requireOwned(u, t.sessionId());
         requireNotArchived(t.sessionId());
         Integer v = rating == null || rating == 0 ? null : rating;
         if (v != null && v != 1 && v != -1) throw ApiException.badRequest("rating must be 1, -1 or 0");
-        jdbc.sql("UPDATE arena_replies SET user_rating = ? WHERE id = ?").param(v).param(replyId).update();
-        return toReply(jdbc.sql("SELECT * FROM arena_replies WHERE id = ?").param(r.id()).query(REPLY).single(), new HashMap<>());
+        String cleanComment = comment == null ? null : comment.trim();
+        if (cleanComment != null && cleanComment.isEmpty()) cleanComment = null;
+        if (cleanComment != null && cleanComment.length() > 500) {
+            throw ApiException.badRequest("Feedback comment is limited to 500 characters");
+        }
+        if (v == null) {
+            jdbc.sql("DELETE FROM compare_feedback WHERE reply_id = ? AND user_id = ?")
+                    .param(replyId).param(u.id()).update();
+            Integer fallback = jdbc.sql("SELECT vote FROM compare_feedback WHERE reply_id = ? ORDER BY updated_at DESC LIMIT 1")
+                    .param(replyId).query(Integer.class).optional().orElse(null);
+            jdbc.sql("UPDATE arena_replies SET user_rating = ? WHERE id = ?").param(fallback).param(replyId).update();
+        } else {
+            String storedComment = v == -1 ? cleanComment : null;
+            jdbc.sql("""
+                    INSERT INTO compare_feedback (
+                        workspace_id, session_id, turn_id, reply_id, user_id, model_id,
+                        prompt_id, prompt_version_id, system_prompt_snapshot, question_snapshot,
+                        answer_snapshot, vote, comment, updated_at
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,now())
+                    ON CONFLICT (reply_id, user_id) DO UPDATE SET
+                        vote = EXCLUDED.vote,
+                        comment = EXCLUDED.comment,
+                        prompt_id = EXCLUDED.prompt_id,
+                        prompt_version_id = EXCLUDED.prompt_version_id,
+                        system_prompt_snapshot = EXCLUDED.system_prompt_snapshot,
+                        answer_snapshot = EXCLUDED.answer_snapshot,
+                        addressed_by_prompt_id = NULL,
+                        addressed_by_prompt_version_id = NULL,
+                        addressed_at = NULL,
+                        updated_at = now()""")
+                    .param(u.workspaceId()).param(s.id()).param(t.id()).param(r.id()).param(u.id()).param(r.modelId())
+                    .param(s.promptId()).param(s.promptVersionId()).param(s.systemPrompt()).param(t.question())
+                    .param(r.content() == null ? "" : r.content()).param(v).param(storedComment)
+                    .update();
+            jdbc.sql("UPDATE arena_replies SET user_rating = ? WHERE id = ?").param(v).param(replyId).update();
+        }
+        return toReply(jdbc.sql("SELECT * FROM arena_replies WHERE id = ?").param(r.id()).query(REPLY).single(), new HashMap<>(), u.id());
     }
 
     // ------------------------------------------------------------------ stats
