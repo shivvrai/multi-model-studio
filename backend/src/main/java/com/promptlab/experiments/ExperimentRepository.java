@@ -20,7 +20,16 @@ public class ExperimentRepository {
     public record ExperimentRow(long id, long userId, String userName, Long promptId, String promptName, Long promptVersionId,
                                 Integer promptVersionNumber, String title, String systemSnapshot, String templateSnapshot,
                                 String resolvedPrompt, JsonNode variableValues, String outputFormat, JsonNode outputSchema,
-                                String executionMode, OffsetDateTime createdAt) {}
+                                String executionMode, String responseDetail, OffsetDateTime createdAt) {
+        public ExperimentRow(long id, long userId, String userName, Long promptId, String promptName, Long promptVersionId,
+                             Integer promptVersionNumber, String title, String systemSnapshot, String templateSnapshot,
+                             String resolvedPrompt, JsonNode variableValues, String outputFormat, JsonNode outputSchema,
+                             String executionMode, OffsetDateTime createdAt) {
+            this(id, userId, userName, promptId, promptName, promptVersionId, promptVersionNumber, title, systemSnapshot,
+                    templateSnapshot, resolvedPrompt, variableValues, outputFormat, outputSchema, executionMode,
+                    ResponseDetail.MEDIUM.name(), createdAt);
+        }
+    }
 
     public record RunRow(long id, long experimentId, long modelId, String providerCode, String modelIdentifier, String modelDisplayName,
                          int attempt, Long retryOfRunId, boolean superseded, String status, boolean demo, String responseText,
@@ -35,7 +44,7 @@ public class ExperimentRepository {
             rs.getString("system_snapshot"), rs.getString("template_snapshot"), rs.getString("resolved_prompt"),
             Jsons.read(rs.getString("variable_values")), rs.getString("output_format"),
             Optional.ofNullable(rs.getString("output_schema")).map(Jsons::read).orElse(null), rs.getString("execution_mode"),
-            rs.getObject("created_at", OffsetDateTime.class));
+            rs.getString("response_detail"), rs.getObject("created_at", OffsetDateTime.class));
 
     static final RowMapper<RunRow> RUN = (rs, i) -> new RunRow(rs.getLong("id"), rs.getLong("experiment_id"), rs.getLong("model_id"),
             rs.getString("provider_code"), rs.getString("model_identifier"), rs.getString("display_name"), rs.getInt("attempt"),
@@ -70,15 +79,24 @@ public class ExperimentRepository {
 
     /** @param evalRunId set when an LLM eval run created the experiment (source EVAL); null for playground experiments */
     public long insertExperiment(long userId, Long promptId, Long versionId, String title, String system, String template, String resolved,
-                                 Map<String, String> values, String format, JsonNode schema, String mode, Long evalRunId) {
+                                 Map<String, String> values, String format, JsonNode schema, String mode, String responseDetail, Long evalRunId) {
         return jdbc.sql("""
                 INSERT INTO experiments (user_id, prompt_id, prompt_version_id, title, system_snapshot, template_snapshot, resolved_prompt,
-                                         variable_values, output_format, output_schema, execution_mode, source, eval_run_id)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""")
+                                         variable_values, output_format, output_schema, execution_mode, response_detail, source, eval_run_id)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""")
                 .param(userId).param(promptId).param(versionId).param(title).param(system).param(template).param(resolved)
                 .param(Jsons.jsonb(values)).param(format).param(Jsons.json(schema)).param(mode)
+                .param(responseDetail == null ? ResponseDetail.MEDIUM.name() : responseDetail)
                 .param(evalRunId == null ? "PLAYGROUND" : "EVAL").param(evalRunId)
                 .query(Long.class).single();
+    }
+
+    public boolean hasReasoningHistory(long workspaceId, long modelId) {
+        return jdbc.sql("""
+                SELECT EXISTS (
+                    SELECT 1 FROM usage_records ur JOIN users u ON u.id = ur.user_id
+                    WHERE u.workspace_id = ? AND ur.model_id = ? AND ur.reasoning_tokens > 0
+                )""").param(workspaceId).param(modelId).query(Boolean.class).single();
     }
 
     public long insertRun(long experimentId, long modelId, String provider, String modelIdentifier, int attempt, Long retryOf, boolean demo) {

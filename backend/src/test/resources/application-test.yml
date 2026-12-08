@@ -13,7 +13,9 @@ promptlab:
   anthropic-api-key: ""
   openai-models: ""
   anthropic-models: ""
+  openai-base-url: https://api.openai.com/v1
   anthropic-base-url: ""
+  exact-token-count: false
   model-sync-on-startup: false
   seed-demo-users: true
   demo-password: demo1234

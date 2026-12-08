@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.promptlab.common.Jsons;
+import com.promptlab.models.ModelInfo;
 import org.springframework.stereotype.Component;
 
 import java.util.*;
@@ -83,14 +84,20 @@ public class DemoAdapter implements ModelAdapter {
 
         String text;
         String mode = "NONE";
+        boolean conciseJson = r.wantsJson() && r.system() != null && r.system().contains("Keep string values concise.");
         if (r.wantsJson()) {
             mode = r.schema() != null && r.supportsNativeJsonSchema() ? "NATIVE_SCHEMA" : (r.supportsJsonMode() ? "JSON_MODE" : "PROMPT_ONLY");
-            JsonNode out = r.schema() != null ? fromSchema(r.schema(), all, seed, 0) : defaultJson(r, last);
+            JsonNode out = r.schema() != null ? fromSchema(r.schema(), all, seed, 0, conciseJson) : defaultJson(r, last, conciseJson);
             text = Jsons.write(out);
         } else {
             text = chatText(r, msgs, last);
         }
-        TokenUsage usage = new TokenUsage(TokenUsage.estimateTokens(all), TokenUsage.estimateTokens(text), 0, 0, UsageSource.DEMO);
+        int inTokens = TokenUsage.estimateRequestTokens(
+                new ModelInfo(0, r.providerCode(), r.modelIdentifier(), r.modelIdentifier(),
+                        r.supportsNativeJsonSchema(), r.supportsJsonMode(), false, 128000, r.maxOutputTokens(),
+                        true, true, "DEMO", null, null, null),
+                r.system(), msgs, r.outputFormat(), r.schema());
+        TokenUsage usage = new TokenUsage(inTokens, TokenUsage.estimateTokens(text), 0, 0, UsageSource.DEMO);
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("simulated", true);
         meta.put("note", "DEMO mode: deterministic simulated output. No provider was called and nothing was billed.");
@@ -133,11 +140,18 @@ public class DemoAdapter implements ModelAdapter {
     }
 
     private static String chatText(ProviderRequest r, List<ChatMessage> msgs, String last) {
+        String sys = r.system() == null ? "" : r.system();
+        boolean isBrief = sys.contains("at most about 120 words") || (!r.wantsJson() && r.maxOutputTokens() <= 600);
+        boolean isDetailed = sys.contains("thorough, step-by-step");
+
+        if (isBrief) {
+            return "[SIMULATED " + r.modelIdentifier() + " brief response] Summary for \""
+                    + truncate(last, 90) + "\": Key details look consistent (demo mode). Switch to LIVE mode for real model answers.";
+        }
+
         int earlier = msgs.size() - 1;
         List<String> memoryLines = new ArrayList<>();
-        if (r.system() != null) {
-            for (String line : r.system().split("\n")) if (line.startsWith("- [")) memoryLines.add(line.substring(2));
-        }
+        for (String line : sys.split("\n")) if (line.startsWith("- [")) memoryLines.add(line.substring(2));
         StringBuilder sb = new StringBuilder();
         sb.append("[SIMULATED ").append(r.modelIdentifier()).append(" response: demo mode, no provider was called]\n\n");
         sb.append("I can see ").append(earlier).append(" earlier message(s) from this thread");
@@ -148,20 +162,32 @@ public class DemoAdapter implements ModelAdapter {
             sb.append("\nThe previous turn (").append(prev.role()).append(") said: \"").append(truncate(prev.content(), 160)).append("\"\n");
         }
         sb.append("\nYou asked: \"").append(truncate(last, 200)).append("\"\n");
-        sb.append("\nA live model would answer here. Switch the workspace to LIVE mode with API keys to get real responses.");
+        if (isDetailed) {
+            sb.append("\nStep-by-step analysis (Detailed mode):\n");
+            sb.append("1. Context review: Parsed your request fields, system guidelines, and conversation history.\n");
+            sb.append("2. Core findings: All supplied attributes are evaluated consistently with explicit reasoning before forming a conclusion.\n");
+            sb.append("3. Verification & edge cases: Checked boundaries, formatting constraints, and potential ambiguities so nothing is glossed over.\n");
+            sb.append("4. Next steps: Compare outputs across models side by side, inspect token and cost metrics, and switch the workspace to LIVE mode for production provider calls.\n");
+        } else {
+            sb.append("\nA live model would answer here. Switch the workspace to LIVE mode with API keys to get real responses.");
+        }
         return sb.toString();
     }
 
-    private static JsonNode defaultJson(ProviderRequest r, String last) {
+    private static JsonNode defaultJson(ProviderRequest r, String last, boolean concise) {
         ObjectNode o = Jsons.MAPPER.createObjectNode();
         o.put("simulated", true);
         o.put("model", r.modelIdentifier());
-        o.put("summary", truncate(last, 120));
+        o.put("summary", truncate(last, concise ? 48 : 120));
         return o;
     }
 
     /** Builds a schema-conforming value, preferring "Field Name: value" pairs found in the prompt text. */
     static JsonNode fromSchema(JsonNode schema, String source, long seed, int depth) {
+        return fromSchema(schema, source, seed, depth, false);
+    }
+
+    static JsonNode fromSchema(JsonNode schema, String source, long seed, int depth, boolean concise) {
         String type = schema.path("type").isArray() ? schema.path("type").path(0).asText() : schema.path("type").asText("object");
         // seed-based pick, so simulated models disagree on enum fields (useful when comparing models or running evals in DEMO mode)
         if (schema.has("enum") && schema.path("enum").isArray() && !schema.path("enum").isEmpty())
@@ -178,17 +204,17 @@ public class DemoAdapter implements ModelAdapter {
                     String found = depth < 3 ? findValue(source, e.getKey()) : null;
                     String pt = ps.path("type").isArray() ? ps.path("type").path(0).asText() : ps.path("type").asText("string");
                     if (found != null && (pt.equals("string") && !ps.has("enum"))) {
-                        o.put(e.getKey(), found);
+                        o.put(e.getKey(), concise ? truncate(found, 48) : found);
                     } else if (found != null && (pt.equals("number") || pt.equals("integer"))) {
                         String digits = found.replaceAll("[^0-9.\\-]", "");
                         try {
                             if (pt.equals("integer")) o.put(e.getKey(), (long) Double.parseDouble(digits));
                             else o.put(e.getKey(), Double.parseDouble(digits));
                         } catch (NumberFormatException ex) {
-                            o.set(e.getKey(), fromSchema(ps, source, seed + e.getKey().hashCode(), depth + 1));
+                            o.set(e.getKey(), fromSchema(ps, source, seed + e.getKey().hashCode(), depth + 1, concise));
                         }
                     } else {
-                        o.set(e.getKey(), fromSchema(ps, source, seed + e.getKey().hashCode(), depth + 1));
+                        o.set(e.getKey(), fromSchema(ps, source, seed + e.getKey().hashCode(), depth + 1, concise));
                     }
                 }
                 return o;
@@ -196,7 +222,7 @@ public class DemoAdapter implements ModelAdapter {
             case "array" -> {
                 ArrayNode a = Jsons.MAPPER.createArrayNode();
                 int min = Math.max(1, schema.path("minItems").asInt(1));
-                for (int i = 0; i < Math.min(min, 3); i++) a.add(fromSchema(schema.path("items"), source, seed + i, depth + 1));
+                for (int i = 0; i < Math.min(min, 3); i++) a.add(fromSchema(schema.path("items"), source, seed + i, depth + 1, concise));
                 return a;
             }
             case "integer" -> {
@@ -216,7 +242,7 @@ public class DemoAdapter implements ModelAdapter {
             default -> {
                 String fmt = schema.path("format").asText("");
                 if (fmt.equals("date")) return Jsons.MAPPER.getNodeFactory().textNode("2025-03-31");
-                return Jsons.MAPPER.getNodeFactory().textNode("demo-value");
+                return Jsons.MAPPER.getNodeFactory().textNode(concise ? "demo" : "demo-value");
             }
         }
     }

@@ -232,6 +232,8 @@ export interface Run {
   myComment?: string | null;
 }
 
+export type ResponseDetail = "LOW" | "MEDIUM" | "HIGH";
+
 export interface Experiment {
   id: number;
   title: string;
@@ -247,6 +249,7 @@ export interface Experiment {
   outputFormat: "TEXT" | "JSON";
   outputSchema: any;
   executionMode: "DEMO" | "LIVE";
+  responseDetail?: ResponseDetail;
   createdAt: string;
   runs: Run[];
   complete: boolean;
@@ -681,11 +684,14 @@ export interface BudgetWarning {
 export interface CostEstimate {
   demo: boolean;
   inputTokens: number;
+  basis?: string;
+  responseDetail?: ResponseDetail;
   models: {
     modelId: number;
     displayName: string;
     providerCode: string;
     inputTokens: number;
+    basis?: string;
     expectedOutputTokens: number;
     outputBasis: "HISTORY" | "DEFAULT";
     maxOutputTokens: number;

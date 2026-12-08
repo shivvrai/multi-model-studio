@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { get, put, streamSse } from "../api";
 import CostEstimate from "../components/CostEstimate";
+import DetailModePicker from "../components/DetailModePicker";
 import ModelPicker from "../components/ModelPicker";
 import ReadableJsonAnswer from "../components/ReadableJsonAnswer";
 import { Alert } from "../components/ui/alert";
@@ -43,6 +44,7 @@ import type {
   Model,
   Page,
   PromptVariable,
+  ResponseDetail,
   Run,
 } from "../types";
 import { Empty, ErrorBox, Spinner, fmtDate, fmtNum, fmtUsd, useLoad } from "../ui";
@@ -54,6 +56,7 @@ interface AskTurn {
   promptName: string;
   category?: string | null;
   outputFormat: "TEXT" | "JSON";
+  responseDetail?: ResponseDetail;
   inputs: { name: string; label: string; value: string }[];
   rawValues: Record<string, string>;
   modelIds: number[];
@@ -88,6 +91,7 @@ export default function Ask() {
   const [values, setValues] = useState<Record<string, string>>({});
   const [touched, setTouched] = useState(false);
   const [modelIds, setModelIds] = useState<number[]>([]);
+  const [detail, setDetail] = useState<ResponseDetail>("MEDIUM");
   const [turns, setTurns] = useState<AskTurn[]>([]);
   const [busy, setBusy] = useState(false);
   const [runError, setRunError] = useState<unknown>(null);
@@ -174,8 +178,9 @@ export default function Ask() {
       promptId: selectedPrompt.id,
       values,
       modelIds,
+      responseDetail: detail,
     };
-  }, [selectedPrompt, values, modelIds, hasValidationErrors]);
+  }, [selectedPrompt, values, modelIds, hasValidationErrors, detail]);
 
   async function submitAsk(override?: {
     prompt?: ConsumerPrompt;
@@ -220,6 +225,7 @@ export default function Ask() {
       promptName: prompt.name,
       category: prompt.category,
       outputFormat: prompt.outputFormat,
+      responseDetail: detail,
       inputs: snapshotInputs.filter((i) => i.value !== ""),
       rawValues: { ...rawValues },
       modelIds: [...selectedModels],
@@ -235,7 +241,7 @@ export default function Ask() {
     try {
       await streamSse<any>(
         "/api/experiments/stream",
-        { promptId: prompt.id, values: rawValues, modelIds: selectedModels },
+        { promptId: prompt.id, values: rawValues, modelIds: selectedModels, responseDetail: detail },
         {
           signal: ac.signal,
           onEvent: (ev) => {
@@ -405,6 +411,7 @@ export default function Ask() {
       setValues({ ...initialValuesFor(match.variables), ...t.rawValues });
     }
     setModelIds(t.modelIds);
+    if (t.responseDetail) setDetail(t.responseDetail);
     setTouched(false);
     setTab("ask");
     formTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -791,6 +798,13 @@ export default function Ask() {
                       selected={modelIds}
                       onChange={setModelIds}
                       max={6}
+                    />
+
+                    <DetailModePicker
+                      value={detail}
+                      onChange={setDetail}
+                      format={selectedPrompt.outputFormat}
+                      disabled={busy}
                     />
 
                     <CostEstimate

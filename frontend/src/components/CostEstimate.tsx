@@ -68,14 +68,21 @@ export default function CostEstimate({ body, disabled }: { body: Record<string, 
                 <td className="max-w-[9rem] truncate py-1 pr-2 font-sans text-[12px]" title={m.contextWindowError ?? m.displayName}>
                   {m.contextWindowError ? "⚠ " : ""}{m.displayName}
                 </td>
-                <td className="py-1 pr-2 text-right">~{m.inputTokens.toLocaleString()}</td>
+                <td className="py-1 pr-2 text-right">
+                  ~{m.inputTokens.toLocaleString()}
+                  {m.basis && (
+                    <span className="ml-1 font-sans text-[10.5px] text-[var(--text-muted)]">
+                      {m.basis}
+                    </span>
+                  )}
+                </td>
                 <td
                   className="py-1 pr-2 text-right"
-                  title={m.outputBasis === "HISTORY" ? "Average answer length of this model's recent runs" : `No recent runs: assumes ${m.expectedOutputTokens} tokens (max ${m.maxOutputTokens.toLocaleString()})`}
+                  title={m.outputBasis === "HISTORY" ? "Average answer length of this model's recent runs in this detail mode" : `No recent runs in this mode: assumes ${m.expectedOutputTokens} tokens (max ${m.maxOutputTokens.toLocaleString()})`}
                 >
                   ~{m.expectedOutputTokens.toLocaleString()}{m.outputBasis === "DEFAULT" ? "*" : ""}
                 </td>
-                <td className="py-1 text-right" title={m.priced ? `Up to ${fmtUsd(m.maxCost)} with the full output budget` : undefined}>
+                <td className="py-1 text-right" title={m.priced ? `Up to ${fmtUsd(m.maxCost)} with this mode's ${m.maxOutputTokens.toLocaleString()}-token output cap` : undefined}>
                   {m.priced ? fmtUsd(m.expectedCost) : <span className="text-[var(--text-muted)]">price not set</span>}
                 </td>
               </tr>

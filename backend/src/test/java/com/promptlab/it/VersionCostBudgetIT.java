@@ -54,16 +54,18 @@ class VersionCostBudgetIT extends TestSupport {
 
         JsonNode est = doPost("creator", "/api/experiments/estimate", req, 200);
         assertThat(est.path("demo").asBoolean()).isTrue();
-        assertThat(est.path("inputTokens").asInt()).isEqualTo(100);
+        int inTokens = est.path("inputTokens").asInt();
+        assertThat(inTokens).isEqualTo(57);
         JsonNode m0 = est.path("models").get(0);
         assertThat(m0.path("modelId").asLong()).isEqualTo(luna);
         assertThat(m0.path("expectedOutputTokens").asInt()).isEqualTo(400);
         assertThat(m0.path("outputBasis").asText()).isEqualTo("DEFAULT");
-        // 100 input × $0.10/M + 400 output × $0.50/M
-        assertThat(m0.path("expectedCost").asDouble()).isCloseTo(0.00021, within(1e-9));
+        // 57 input × $0.10/M + 400 output × $0.50/M = 0.0002057
+        double m0Exp = 57 * 0.10e-6 + 400 * 0.50e-6;
+        double m1Exp = 57 * 2.00e-6 + 400 * 10.00e-6;
+        assertThat(m0.path("expectedCost").asDouble()).isCloseTo(m0Exp, within(1e-9));
         assertThat(m0.path("maxCost").asDouble()).isGreaterThan(m0.path("expectedCost").asDouble());
-        // 100 × $2/M + 400 × $10/M = 0.0042; total = both models
-        assertThat(est.path("expectedTotal").asDouble()).isCloseTo(0.00021 + 0.0042, within(1e-9));
+        assertThat(est.path("expectedTotal").asDouble()).isCloseTo(m0Exp + m1Exp, within(1e-9));
         assertThat(est.path("allPriced").asBoolean()).isTrue();
         assertThat(jdbc.sql("SELECT count(*) FROM experiments").query(Long.class).single()).isZero();
 

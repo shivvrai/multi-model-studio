@@ -60,7 +60,14 @@ public class ExperimentService {
 
     public record CreateRequest(String title, Long promptId, Integer versionNumber, String systemInstructions, String userTemplate,
                                 List<PromptVariable> variables, Map<String, String> values, List<Long> modelIds,
-                                String outputFormat, JsonNode outputSchema) {}
+                                String outputFormat, JsonNode outputSchema, String responseDetail) {
+        public CreateRequest(String title, Long promptId, Integer versionNumber, String systemInstructions, String userTemplate,
+                             List<PromptVariable> variables, Map<String, String> values, List<Long> modelIds,
+                             String outputFormat, JsonNode outputSchema) {
+            this(title, promptId, versionNumber, systemInstructions, userTemplate, variables, values, modelIds,
+                    outputFormat, outputSchema, null);
+        }
+    }
 
     public record RunView(long id, long modelId, String providerCode, String modelIdentifier, String modelDisplayName, int attempt,
                           Long retryOfRunId, boolean superseded, String status, boolean demo, String responseText, String errorType,
@@ -75,7 +82,7 @@ public class ExperimentService {
                                  @JsonInclude(JsonInclude.Include.NON_NULL) String templateSnapshot,
                                  @JsonInclude(JsonInclude.Include.NON_NULL) String resolvedPrompt,
                                  JsonNode variableValues, String outputFormat, JsonNode outputSchema,
-                                 String executionMode, Object createdAt, List<RunView> runs, boolean complete) {}
+                                 String executionMode, String responseDetail, Object createdAt, List<RunView> runs, boolean complete) {}
 
     // ------------------------------------------------------------------ create & run
 
@@ -216,13 +223,15 @@ public class ExperimentService {
 
     /** A validated run request: the selected models and the resolved prompt, with the same checks as a real run. */
     public record Plan(List<ModelInfo> selected, Long promptId, Long versionId, String title,
-                       PromptService.ResolvedPrompt resolved, String template, String format, JsonNode schema) {}
+                       PromptService.ResolvedPrompt resolved, String template, String format, JsonNode schema,
+                       ResponseDetail responseDetail) {}
 
     private PreparedExperiment createExperimentRecords(AuthUser u, CreateRequest r, Long evalRunId) {
         Plan pl = plan(u, r);
         List<ModelInfo> selected = pl.selected();
         Long promptId = pl.promptId(), versionId = pl.versionId();
         String template = pl.template(), format = pl.format(), title = pl.title();
+        String detail = pl.responseDetail().name();
         JsonNode schema = pl.schema();
         PromptService.ResolvedPrompt resolved = pl.resolved();
 
@@ -233,7 +242,7 @@ public class ExperimentService {
         final JsonNode fSchema = schema;
         return tx.execute(s -> {
             long expId = repo.insertExperiment(u.id(), fPromptId, fVersionId, fTitle, resolved.system(), template, resolved.user(),
-                    resolved.values(), fFormat, fSchema, mode, evalRunId);
+                    resolved.values(), fFormat, fSchema, mode, detail, evalRunId);
             List<Long> runIds = new ArrayList<>();
             for (ModelInfo m : selected) runIds.add(repo.insertRun(expId, m.id(), m.providerCode(), m.modelIdentifier(), 1, null, demo));
             return new PreparedExperiment(expId, runIds);
@@ -315,8 +324,9 @@ public class ExperimentService {
         if (schema != null && schema.isNull()) schema = null;
         if (schema != null && !format.equals("JSON")) throw ApiException.badRequest("A JSON Schema requires outputFormat JSON");
         if (schema != null) json.requireValidSchema(schema);
+        ResponseDetail detail = ResponseDetail.parse(r.responseDetail());
         PromptService.ResolvedPrompt resolved = prompts.resolve(system, template, vars, r.values());
-        return new Plan(selected, promptId, versionId, title, resolved, template, format, schema);
+        return new Plan(selected, promptId, versionId, title, resolved, template, format, schema, detail);
     }
 
     public RunView retry(AuthUser u, long runId, boolean wait) {
@@ -367,11 +377,11 @@ public class ExperimentService {
         if (u.isConsumerOnly()) {
             return new ExperimentView(e.id(), e.title(), e.userId(), e.userName(), e.promptId(), e.promptName(), e.promptVersionId(),
                     e.promptVersionNumber(), null, null, null, e.variableValues(),
-                    e.outputFormat(), e.outputSchema(), e.executionMode(), e.createdAt(), runs, complete);
+                    e.outputFormat(), e.outputSchema(), e.executionMode(), e.responseDetail(), e.createdAt(), runs, complete);
         }
         return new ExperimentView(e.id(), e.title(), e.userId(), e.userName(), e.promptId(), e.promptName(), e.promptVersionId(),
                 e.promptVersionNumber(), e.systemSnapshot(), e.templateSnapshot(), e.resolvedPrompt(), e.variableValues(),
-                e.outputFormat(), e.outputSchema(), e.executionMode(), e.createdAt(), runs, complete);
+                e.outputFormat(), e.outputSchema(), e.executionMode(), e.responseDetail(), e.createdAt(), runs, complete);
     }
 
     /** Consumer/Ask detail view: always sanitizes prompt internals for pure consumers and sorts answer cards by confidence. */
@@ -380,7 +390,7 @@ public class ExperimentService {
         return new ExperimentView(view.id(), view.title(), view.userId(), view.userName(), view.promptId(), view.promptName(),
                 view.promptVersionId(), view.promptVersionNumber(), view.systemSnapshot(), view.templateSnapshot(),
                 view.resolvedPrompt(), view.variableValues(), view.outputFormat(), view.outputSchema(), view.executionMode(),
-                view.createdAt(), AskAnswerSupport.sortRunsForAsk(view.runs()), view.complete());
+                view.responseDetail(), view.createdAt(), AskAnswerSupport.sortRunsForAsk(view.runs()), view.complete());
     }
 
     /** Records or clears thumbs up (1) / thumbs down (-1) feedback + optional 500-char comment on a finished run. */

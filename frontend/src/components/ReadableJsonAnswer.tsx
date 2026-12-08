@@ -4,6 +4,7 @@ import { extractConfidenceScore, humanizeFieldName, tryParseJsonOutput } from ".
 import type { Run } from "../types";
 import AnswerView from "./AnswerView";
 import { Badge } from "../ui";
+import { Alert } from "./ui/alert";
 import { CodeViewer } from "./ui/code-viewer";
 import { Skeleton } from "./ui/skeleton";
 import { cn } from "../lib/utils";
@@ -88,6 +89,9 @@ export default function ReadableJsonAnswer({
 
   return (
     <div className="space-y-3">
+      {!run.streaming && run.providerMetadata?.truncated === true && (
+        <Alert tone="warn">Answer cut short: try Detailed</Alert>
+      )}
       {pct !== null && (
         <div className="flex items-center gap-3 rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)]/60 px-3 py-2">
           <span
