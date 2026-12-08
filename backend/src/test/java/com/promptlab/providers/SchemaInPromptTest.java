@@ -53,4 +53,31 @@ class SchemaInPromptTest {
         assertThat(system(r)).doesNotContain("<json_schema>").endsWith(Conversations.JSON_INSTRUCTION);
         assertThat(Conversations.jsonInstruction(r, "PROMPT_ONLY")).isEqualTo(Conversations.JSON_INSTRUCTION);
     }
+
+    @Test
+    void textFormatOmitsSchemaJsonInstructionAndResponseFormatAcrossAllProviders() {
+        ProviderRequest rawTextWithStaleSchema = new ProviderRequest("openai", "gpt-6-luna", "Be concise.",
+                List.of(ChatMessage.user("Summarize tax changes")), "TEXT", schema, 120, true, true);
+        assertThat(rawTextWithStaleSchema.wantsJson()).isFalse();
+        assertThat(rawTextWithStaleSchema.schema()).isNull();
+        assertThat(OpenAiAdapter.structuredMode(rawTextWithStaleSchema)).isEqualTo("NONE");
+        assertThat(AnthropicAdapter.structuredMode(rawTextWithStaleSchema)).isEqualTo("NONE");
+        assertThat(Conversations.jsonInstruction(rawTextWithStaleSchema, "NONE")).isEmpty();
+
+        var openaiBody = openai.buildBody(rawTextWithStaleSchema);
+        assertThat(openaiBody.has("response_format")).isFalse();
+        assertThat(openaiBody.toString()).doesNotContain("json_schema").doesNotContain("json_object")
+                .doesNotContain(Conversations.JSON_INSTRUCTION).doesNotContain("<json_schema>");
+        assertThat(openaiBody.path("messages").get(0).path("content").asText()).isEqualTo("Be concise.");
+
+        AnthropicAdapter anthropic = new AnthropicAdapter(AppProperties.of("live", "", "ant-test", null));
+        var antParams = anthropic.buildParams(rawTextWithStaleSchema, AnthropicAdapter.structuredMode(rawTextWithStaleSchema));
+        assertThat(antParams.outputConfig()).isEmpty();
+        assertThat(antParams.system().map(Object::toString).orElse("")).contains("Be concise.")
+                .doesNotContain(Conversations.JSON_INSTRUCTION).doesNotContain("<json_schema>");
+
+        ProviderResult demoRes = new DemoAdapter().execute(rawTextWithStaleSchema);
+        assertThat(demoRes.structuredOutputMode()).isEqualTo("NONE");
+        assertThat(demoRes.text()).contains("Summarize tax changes").doesNotStartWith("{");
+    }
 }

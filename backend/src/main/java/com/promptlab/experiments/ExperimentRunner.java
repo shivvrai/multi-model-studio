@@ -78,7 +78,8 @@ public class ExperimentRunner {
         }
         repo.markRunning(runId);
         ProviderRequest req = new ProviderRequest(model.providerCode(), model.modelIdentifier(), exp.systemSnapshot(),
-                List.of(ChatMessage.user(exp.resolvedPrompt())), exp.outputFormat(), exp.outputSchema(), maxOut,
+                List.of(ChatMessage.user(exp.resolvedPrompt())), exp.outputFormat(),
+                "JSON".equalsIgnoreCase(exp.outputFormat()) ? exp.outputSchema() : null, maxOut,
                 model.supportsNativeJsonSchema(), model.supportsJsonMode(), run.attempt(),
                 // playground runs compare models on the same footing: low effort keeps them fast and cheap
                 model.supportsEffort() ? "low" : null);

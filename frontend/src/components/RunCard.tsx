@@ -8,6 +8,7 @@ import { ProviderBadge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardFooter, CardHeader } from "./ui/card";
 import { CodeViewer } from "./ui/code-viewer";
+import Markdown from "./Markdown";
 import { useToast } from "./ui/toast";
 
 const SOURCE_LABEL: Record<string, string> = { PROVIDER: "provider-reported", ESTIMATED: "estimated", DEMO: "demo" };
@@ -93,43 +94,51 @@ export default function RunCard({
         {run.status === "SUCCEEDED" && (
           <div className="space-y-2.5">
             {format === "JSON" && (
-              <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                <span className="inline-flex items-center gap-1 text-[var(--text-muted)]">
-                  JSON syntax <Badge value={run.jsonParseStatus} />
-                </span>
-                <span className="inline-flex items-center gap-1 text-[var(--text-muted)]">
-                  Schema <Badge value={run.schemaValidationStatus} />
-                </span>
-                {run.structuredOutputMode && (
-                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                    mode: {run.structuredOutputMode.replace(/_/g, " ").toLowerCase()}
+              <>
+                <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                  <span className="inline-flex items-center gap-1 text-[var(--text-muted)]">
+                    JSON syntax <Badge value={run.jsonParseStatus} />
                   </span>
-                )}
-                {run.jsonExtractedFromCodeFence && (
-                  <span className="text-[11px] text-[var(--text-muted)]">(unwrapped from fence)</span>
-                )}
-              </div>
-            )}
+                  <span className="inline-flex items-center gap-1 text-[var(--text-muted)]">
+                    Schema <Badge value={run.schemaValidationStatus} />
+                  </span>
+                  {run.structuredOutputMode && (
+                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                      mode: {run.structuredOutputMode.replace(/_/g, " ").toLowerCase()}
+                    </span>
+                  )}
+                  {run.jsonExtractedFromCodeFence && (
+                    <span className="text-[11px] text-[var(--text-muted)]">(unwrapped from fence)</span>
+                  )}
+                </div>
 
-            {run.jsonParseError && (
-              <Alert tone="warn">JSON parse error: {run.jsonParseError}</Alert>
-            )}
-            {run.schemaErrors && run.schemaErrors.length > 0 && (
-              <Alert tone="warn">
-                <div className="font-medium">Schema validation errors</div>
-                <ul className="mt-1 list-disc pl-4 space-y-0.5 font-mono text-[11.5px]">
-                  {run.schemaErrors.map((e, i) => <li key={i}>{e}</li>)}
-                </ul>
-              </Alert>
+                {run.jsonParseError && (
+                  <Alert tone="warn">JSON parse error: {run.jsonParseError}</Alert>
+                )}
+                {run.schemaErrors && run.schemaErrors.length > 0 && (
+                  <Alert tone="warn">
+                    <div className="font-medium">Schema validation errors</div>
+                    <ul className="mt-1 list-disc pl-4 space-y-0.5 font-mono text-[11.5px]">
+                      {run.schemaErrors.map((e, i) => <li key={i}>{e}</li>)}
+                    </ul>
+                  </Alert>
+                )}
+              </>
             )}
 
             {output ? (
-              format === "JSON" && run.jsonParseStatus === "VALID" ? (
-                <CodeViewer code={output} language="json" title="Response JSON" maxHeightClass="max-h-72" />
+              format === "JSON" ? (
+                run.jsonParseStatus === "VALID" ? (
+                  <CodeViewer code={output} language="json" title="Response JSON" maxHeightClass="max-h-72" />
+                ) : (
+                  <pre className="max-h-72 overflow-auto rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)] p-3 font-mono text-[12px] leading-relaxed text-[var(--text)] whitespace-pre-wrap break-words">
+                    {output}
+                  </pre>
+                )
               ) : (
-                <pre className="max-h-72 overflow-auto rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)] p-3 font-mono text-[12px] leading-relaxed text-[var(--text)] whitespace-pre-wrap break-words">
-                  {output}
-                </pre>
+                <div className="max-h-72 overflow-auto rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)]/40 p-3 text-[13px] leading-relaxed text-[var(--text)]">
+                  <Markdown text={output} />
+                </div>
               )
             ) : (
               <div className="rounded-[8px] border border-dashed border-[var(--border)] p-3 text-[12px] text-[var(--text-muted)]">

@@ -78,7 +78,7 @@ export default function ExperimentResults({ experimentId, initial }: { experimen
             <CardContent className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <CodeViewer code={exp.systemSnapshot || "(none)"} language="markdown" title="System" />
               <CodeViewer code={exp.resolvedPrompt} language="markdown" title="User (resolved)" />
-              {exp.outputSchema && (
+              {exp.outputFormat === "JSON" && exp.outputSchema && (
                 <CodeViewer code={JSON.stringify(exp.outputSchema, null, 2)} language="json" title="JSON Schema" />
               )}
               {Object.keys(exp.variableValues ?? {}).length > 0 && (

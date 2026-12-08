@@ -221,4 +221,54 @@ class LiveProvidersMockedIT extends TestSupport {
         assertThat(after.errorType()).isEqualTo("MODEL_UNAVAILABLE");
         verify(openai, times(1)).execute(any());
     }
+
+    @Test
+    void textModeSendsNoSchemaOrJsonInstructionAndSwitchingJsonPromptToTextClearsSchema() throws Exception {
+        long luna = modelId("gpt-6-luna");
+        long claude = modelId("claude-haiku-5-5");
+        long promptId = doPost("creator", "/api/prompts", Map.of(
+                "name", "Switchable prompt",
+                "systemInstructions", "Summarize clearly.",
+                "userTemplate", "Summarize {{topic}}",
+                "outputFormat", "JSON",
+                "outputSchema", mapper.readTree(SCHEMA)), 201).path("id").asLong();
+
+        when(openai.execute(any())).thenReturn(ok("Plain text markdown summary.", 10, 6));
+        when(anthropic.execute(any())).thenReturn(ok("Plain anthropic text answer.", 10, 6));
+
+        // 1. Overriding the saved JSON prompt to TEXT drops schema and skips JSON instructions/validation
+        JsonNode exp = doPost("creator", "/api/experiments?wait=true", Map.of(
+                "promptId", promptId,
+                "values", Map.of("topic", "TDS rules"),
+                "modelIds", List.of(luna, claude),
+                "outputFormat", "TEXT"), 202);
+        assertThat(exp.path("outputFormat").asText()).isEqualTo("TEXT");
+        assertThat(exp.path("outputSchema").isNull()).isTrue();
+        for (JsonNode r : exp.path("runs")) {
+            assertThat(r.path("structuredOutputMode").asText()).isEqualTo("NONE");
+            assertThat(r.path("jsonParseStatus").asText()).isEqualTo("NOT_APPLICABLE");
+            assertThat(r.path("schemaValidationStatus").asText()).isEqualTo("NOT_APPLICABLE");
+        }
+
+        ArgumentCaptor<ProviderRequest> oaCap = ArgumentCaptor.forClass(ProviderRequest.class);
+        verify(openai).execute(oaCap.capture());
+        ArgumentCaptor<ProviderRequest> antCap = ArgumentCaptor.forClass(ProviderRequest.class);
+        verify(anthropic).execute(antCap.capture());
+        for (ProviderRequest sent : List.of(oaCap.getValue(), antCap.getValue())) {
+            assertThat(sent.wantsJson()).isFalse();
+            assertThat(sent.outputFormat()).isEqualTo("TEXT");
+            assertThat(sent.schema()).isNull();
+            assertThat(sent.system()).isEqualTo("Summarize clearly.");
+            assertThat(sent.system()).doesNotContain("Respond with a single valid JSON").doesNotContain("<json_schema>");
+        }
+
+        // 2. Switching the existing JSON prompt itself to TEXT clears outputSchema cleanly
+        JsonNode updated = doPut("creator", "/api/prompts/" + promptId, Map.of(
+                "systemInstructions", "Summarize clearly.",
+                "userTemplate", "Summarize {{topic}}",
+                "outputFormat", "TEXT"), 200);
+        assertThat(updated.path("currentVersion").path("versionNumber").asInt()).isEqualTo(2);
+        assertThat(updated.path("currentVersion").path("outputFormat").asText()).isEqualTo("TEXT");
+        assertThat(updated.path("currentVersion").path("outputSchema").isNull()).isTrue();
+    }
 }

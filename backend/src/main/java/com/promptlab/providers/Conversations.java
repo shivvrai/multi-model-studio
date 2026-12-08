@@ -47,6 +47,7 @@ final class Conversations {
      * receives it through the API and it is not sent twice. Validation after the call stays strict either way.
      */
     static String jsonInstruction(ProviderRequest r, String mode) {
+        if (r == null || !r.wantsJson()) return "";
         if (r.schema() == null || r.schema().isNull() || "NATIVE_SCHEMA".equals(mode)) return JSON_INSTRUCTION;
         String schema;
         try {

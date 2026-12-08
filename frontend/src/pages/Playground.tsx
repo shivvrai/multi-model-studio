@@ -62,7 +62,8 @@ export default function Playground() {
     setTemplate(v.userTemplate);
     setDeclared(v.variables);
     setFormat(v.outputFormat);
-    setSchemaText(v.outputSchema ? JSON.stringify(v.outputSchema, null, 2) : "");
+    setSchemaText(v.outputFormat === "JSON" && v.outputSchema ? JSON.stringify(v.outputSchema, null, 2) : "");
+    setSchemaCheck(null);
     const next: Record<string, string> = {};
     for (const pv of v.variables) next[pv.name] = pv.defaultValue ?? "";
     setValues(next);
@@ -122,7 +123,7 @@ export default function Playground() {
           throw new Error("The JSON Schema is not valid JSON: " + (e as Error).message);
         }
       }
-      const body: Record<string, unknown> = { values, modelIds: selected, outputFormat: format, outputSchema: schema };
+      const body: Record<string, unknown> = { values, modelIds: selected, outputFormat: format, outputSchema: format === "JSON" ? schema : null };
       if (prompt) body.promptId = prompt.id;
       else Object.assign(body, { systemInstructions: system, userTemplate: template, variables: declared });
       const created = await post<Experiment>("/api/experiments", body);
@@ -173,7 +174,16 @@ export default function Playground() {
               <NativeSelect
                 id="pg-prompt"
                 value={promptId}
-                onChange={(e) => { setPromptId(e.target.value ? Number(e.target.value) : ""); setExp(null); }}
+                onChange={(e) => {
+                  const next = e.target.value ? Number(e.target.value) : "";
+                  setPromptId(next);
+                  setExp(null);
+                  setSchemaCheck(null);
+                  if (!next) {
+                    setFormat("TEXT");
+                    setSchemaText("");
+                  }
+                }}
               >
                 <option value="">{canAdhoc ? "— new ad-hoc prompt —" : "— choose an approved prompt —"}</option>
                 {executable.map((p) => (
@@ -259,7 +269,11 @@ export default function Playground() {
                       <input
                         type="radio"
                         checked={format === "TEXT"}
-                        onChange={() => setFormat("TEXT")}
+                        onChange={() => {
+                          setFormat("TEXT");
+                          setSchemaText("");
+                          setSchemaCheck(null);
+                        }}
                         className="accent-[var(--accent)]"
                       />
                       Text

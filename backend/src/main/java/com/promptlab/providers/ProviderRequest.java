@@ -13,6 +13,11 @@ import java.util.List;
 public record ProviderRequest(String providerCode, String modelIdentifier, String system, List<ChatMessage> messages,
                               String outputFormat, JsonNode schema, int maxOutputTokens,
                               boolean supportsNativeJsonSchema, boolean supportsJsonMode, int attempt, String effort) {
+    public ProviderRequest {
+        outputFormat = "JSON".equalsIgnoreCase(outputFormat) ? "JSON" : "TEXT";
+        if (!"JSON".equals(outputFormat)) schema = null;
+    }
+
     public ProviderRequest(String providerCode, String modelIdentifier, String system, List<ChatMessage> messages,
                            String outputFormat, JsonNode schema, int maxOutputTokens,
                            boolean supportsNativeJsonSchema, boolean supportsJsonMode, int attempt) {

@@ -399,7 +399,12 @@ function Editor({ prompt, onSaved }: { prompt?: Prompt; onSaved: (p: Prompt, not
 
         <div className="flex items-center gap-4">
           <label className="inline-flex items-center gap-1.5 text-[13px] cursor-pointer">
-            <input type="radio" checked={d.outputFormat === "TEXT"} onChange={() => set("outputFormat", "TEXT")} className="accent-[var(--accent)]" />
+            <input
+              type="radio"
+              checked={d.outputFormat === "TEXT"}
+              onChange={() => setD({ ...d, outputFormat: "TEXT", schemaText: "" })}
+              className="accent-[var(--accent)]"
+            />
             Text output
           </label>
           <label className="inline-flex items-center gap-1.5 text-[13px] cursor-pointer">
