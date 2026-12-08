@@ -60,7 +60,8 @@ public class ApiExceptionHandler {
     @ExceptionHandler(AccessDeniedException.class)
     ResponseEntity<ApiError> denied(AccessDeniedException e, HttpServletRequest req) {
         String uri = req.getRequestURI() == null ? "" : req.getRequestURI();
-        String roles = uri.startsWith("/api/analytics") ? "Admin or Analyst"
+        boolean read = "GET".equalsIgnoreCase(req.getMethod());
+        String roles = uri.startsWith("/api/analytics") || (uri.startsWith("/api/budgets") && read) ? "Admin or Analyst"
                 : uri.startsWith("/api/improvements") ? "Admin or Prompt Creator"
                 : "Admin";
         String msg = "You don't have " + roles + " access. Ask an admin to grant permission in Team & Roles.";

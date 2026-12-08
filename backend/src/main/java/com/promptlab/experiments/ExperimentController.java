@@ -17,8 +17,18 @@ import java.time.LocalDate;
 @Tag(name = "Experiments (multi-model playground) and history")
 public class ExperimentController {
     private final ExperimentService service;
+    private final CostEstimateService estimates;
 
-    public ExperimentController(ExperimentService service) { this.service = service; }
+    public ExperimentController(ExperimentService service, CostEstimateService estimates) {
+        this.service = service;
+        this.estimates = estimates;
+    }
+
+    @PostMapping("/experiments/estimate")
+    @Operation(summary = "Estimate tokens and cost per model before running (same validation as a run; nothing is saved or sent)")
+    public CostEstimateService.Estimate estimate(@RequestBody ExperimentService.CreateRequest r) {
+        return estimates.estimate(CurrentUser.get(), r);
+    }
 
     @PostMapping("/experiments")
     @ResponseStatus(HttpStatus.ACCEPTED)

@@ -218,6 +218,30 @@ public class PromptService {
         return get(u, id);
     }
 
+    /**
+     * Rolls back by copying an older version's content into a NEW version, so history stays immutable and the rollback
+     * itself is visible. The same edit rules apply as for any save (writers send an approved prompt back to draft).
+     */
+    @Transactional
+    public Prompt restoreVersion(AuthUser u, long id, int number, String note) {
+        Prompt p = get(u, id);
+        if (!p.canEdit()) {
+            throw ApiException.forbidden("You don't have permission to roll back this prompt (requires Admin, Prompt Writer, or owning Prompt Creator). Ask an admin to grant permission in Team & Roles.");
+        }
+        if (p.status() == Status.ARCHIVED) throw ApiException.conflict("Archived prompts cannot be edited; restore to DRAFT first");
+        Version old = versionOf(u, id, number);
+        Version cur = p.currentVersion();
+        if (cur != null && cur.versionNumber() == number)
+            throw ApiException.conflict("v" + number + " is already the current version");
+        Content c = normalize(new Content(old.systemInstructions(), old.userTemplate(), old.variables(),
+                old.outputFormat(), old.outputSchema()));
+        if (cur != null && !contentChanged(cur, c))
+            throw ApiException.conflict("v" + number + " has the same content as the current version v" + cur.versionNumber());
+        String changeNote = "Rolled back to v" + number + (note == null || note.isBlank() ? "" : ": " + note.trim());
+        if (changeNote.length() > 400) changeNote = changeNote.substring(0, 400);
+        return update(u, id, null, null, c, changeNote, false, null);
+    }
+
     private void markFeedbackAddressed(AuthUser u, long promptId, long versionId, List<Long> feedbackIds) {
         if (feedbackIds == null || feedbackIds.isEmpty()) return;
         if (!canCreate(u)) return;

@@ -67,6 +67,15 @@ public class PromptController {
         return service.versionOf(CurrentUser.get(), id, number);
     }
 
+    public record RestoreRequest(@Size(max = 300) String changeNote) {}
+
+    @PostMapping("/{id}/versions/{number}/restore")
+    @io.swagger.v3.oas.annotations.Operation(summary = "Roll back: save an older version's content as a new current version")
+    public PromptService.Prompt restore(@PathVariable long id, @PathVariable int number,
+                                        @Valid @RequestBody(required = false) RestoreRequest r) {
+        return service.restoreVersion(CurrentUser.get(), id, number, r == null ? null : r.changeNote());
+    }
+
     @PutMapping("/{id}/status")
     public PromptService.Prompt status(@PathVariable long id, @Valid @RequestBody StatusRequest r) {
         return service.setStatus(CurrentUser.get(), id, r.status());

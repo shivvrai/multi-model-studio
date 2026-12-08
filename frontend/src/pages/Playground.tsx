@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { CheckCircle2, Play, ShieldAlert, Square } from "lucide-react";
 import { get, post, streamSse } from "../api";
 import { useAuth } from "../auth";
+import CostEstimate from "../components/CostEstimate";
 import ExperimentResults from "../components/ExperimentResults";
 import ModelPicker from "../components/ModelPicker";
 import SchemaFromExample from "../components/SchemaFromExample";
@@ -14,7 +15,7 @@ import { NativeSelect } from "../components/ui/select";
 import { Skeleton } from "../components/ui/skeleton";
 import { useToast } from "../components/ui/toast";
 import type { Experiment, Model, Page, Prompt, PromptVariable, Run } from "../types";
-import { ErrorBox, NoModels, fmtUsd, useLoad } from "../ui";
+import { ErrorBox, NoModels, useLoad } from "../ui";
 
 const VAR_RE = /\{\{\s*([A-Za-z_][A-Za-z0-9_]{0,63})\s*}}/g;
 function varsIn(...texts: string[]) {
@@ -114,6 +115,23 @@ export default function Playground() {
     });
   }, [system, template, values, varNames, declared, selected, models.data, settingsMaxOut, format, schemaText]);
   const overLimit = estimate.filter((e) => e.tokens + e.maxOut > e.contextWindowTokens);
+
+  /** The request the Run button sends; null while it cannot be sent (no models, no template, schema not JSON yet). */
+  const estimateBody = useMemo(() => {
+    if (selected.length === 0 || (!prompt && (!template.trim() || !canAdhoc))) return null;
+    let schema: unknown = null;
+    if (format === "JSON" && schemaText.trim()) {
+      try {
+        schema = JSON.parse(schemaText);
+      } catch {
+        return null;
+      }
+    }
+    const body: Record<string, unknown> = { values, modelIds: selected, outputFormat: format, outputSchema: format === "JSON" ? schema : null };
+    if (prompt) body.promptId = prompt.id;
+    else Object.assign(body, { systemInstructions: system, userTemplate: template, variables: declared });
+    return body;
+  }, [selected, prompt, template, canAdhoc, format, schemaText, values, system, declared]);
 
   function cancelStream() {
     abortRef.current?.abort();
@@ -431,11 +449,7 @@ export default function Playground() {
               <div className="text-[12px] text-[var(--text-muted)]">Add another model to compare side by side.</div>
             )}
 
-            {estimate.length > 0 && (
-              <div className="rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)] px-3 py-2 font-mono text-[11.5px] tabular-nums text-[var(--text-muted)]">
-                Pre-run estimate: up to ~{Math.max(...estimate.map((e) => e.tokens)).toLocaleString()} input tokens/model ({estimate.map((e) => fmtUsd(e.cost)).join(" / ")} input only).
-              </div>
-            )}
+            <CostEstimate body={missing.length > 0 ? null : estimateBody} disabled={streaming} />
 
             {overLimit.length > 0 && (
               <Alert tone="warn">

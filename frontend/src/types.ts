@@ -634,3 +634,63 @@ export interface SuggestFixResponse {
   inputTokens: number;
   outputTokens: number;
 }
+
+export type BudgetState = "OK" | "WARNING" | "EXCEEDED";
+
+export interface BudgetWarning {
+  budgetId: number;
+  scope: "USER" | "MODEL";
+  label: string;
+  monthlyLimitUsd: number;
+  spentUsd: number;
+  projectedUsd: number;
+  state: BudgetState;
+  projectedState: BudgetState;
+  message: string;
+}
+
+export interface CostEstimate {
+  demo: boolean;
+  inputTokens: number;
+  models: {
+    modelId: number;
+    displayName: string;
+    providerCode: string;
+    inputTokens: number;
+    expectedOutputTokens: number;
+    outputBasis: "HISTORY" | "DEFAULT";
+    maxOutputTokens: number;
+    priced: boolean;
+    expectedCost: number | null;
+    maxCost: number | null;
+    contextWindowError: string | null;
+  }[];
+  expectedTotal: number;
+  maxTotal: number;
+  allPriced: boolean;
+  budgetWarnings: BudgetWarning[];
+  note: string;
+}
+
+export interface Budget {
+  id: number;
+  scope: "USER" | "MODEL";
+  userId: number | null;
+  userName: string | null;
+  modelId: number | null;
+  modelName: string | null;
+  monthlyLimitUsd: number;
+  warnPercent: number;
+  spentUsd: number;
+  percentUsed: number;
+  state: BudgetState;
+  createdAt: string;
+}
+
+export interface BudgetOverview {
+  month: string;
+  monthStart: string;
+  resetsOn: string;
+  countsDemoSpend: boolean;
+  budgets: Budget[];
+}
