@@ -210,7 +210,35 @@ public class ExperimentService {
         sse.send(ev);
     }
 
+    /** A validated run request: the selected models and the resolved prompt, with the same checks as a real run. */
+    public record Plan(List<ModelInfo> selected, Long promptId, Long versionId, String title,
+                       PromptService.ResolvedPrompt resolved, String template, String format, JsonNode schema) {}
+
     private PreparedExperiment createExperimentRecords(AuthUser u, CreateRequest r, Long evalRunId) {
+        Plan pl = plan(u, r);
+        List<ModelInfo> selected = pl.selected();
+        Long promptId = pl.promptId(), versionId = pl.versionId();
+        String template = pl.template(), format = pl.format(), title = pl.title();
+        JsonNode schema = pl.schema();
+        PromptService.ResolvedPrompt resolved = pl.resolved();
+
+        String mode = settings.executionMode(u.workspaceId());
+        boolean demo = mode.equals("DEMO");
+        final Long fPromptId = promptId, fVersionId = versionId;
+        final String fFormat = format, fTitle = title.length() > 200 ? title.substring(0, 200) : title;
+        final JsonNode fSchema = schema;
+        return tx.execute(s -> {
+            long expId = repo.insertExperiment(u.id(), fPromptId, fVersionId, fTitle, resolved.system(), template, resolved.user(),
+                    resolved.values(), fFormat, fSchema, mode, evalRunId);
+            List<Long> runIds = new ArrayList<>();
+            for (ModelInfo m : selected) runIds.add(repo.insertRun(expId, m.id(), m.providerCode(), m.modelIdentifier(), 1, null, demo));
+            return new PreparedExperiment(expId, runIds);
+        });
+    }
+
+
+    /** Validates a run request (roles, prompt status, version, models, format, schema, variables) without saving it. */
+    public Plan plan(AuthUser u, CreateRequest r) {
         if (r == null) throw ApiException.badRequest("Request body is required");
         if (r.modelIds() != null && r.modelIds().stream().anyMatch(Objects::isNull))
             throw ApiException.badRequest("Model id must not be null");
@@ -284,19 +312,7 @@ public class ExperimentService {
         if (schema != null && !format.equals("JSON")) throw ApiException.badRequest("A JSON Schema requires outputFormat JSON");
         if (schema != null) json.requireValidSchema(schema);
         PromptService.ResolvedPrompt resolved = prompts.resolve(system, template, vars, r.values());
-
-        String mode = settings.executionMode(u.workspaceId());
-        boolean demo = mode.equals("DEMO");
-        final Long fPromptId = promptId, fVersionId = versionId;
-        final String fFormat = format, fTitle = title.length() > 200 ? title.substring(0, 200) : title;
-        final JsonNode fSchema = schema;
-        return tx.execute(s -> {
-            long expId = repo.insertExperiment(u.id(), fPromptId, fVersionId, fTitle, resolved.system(), template, resolved.user(),
-                    resolved.values(), fFormat, fSchema, mode, evalRunId);
-            List<Long> runIds = new ArrayList<>();
-            for (ModelInfo m : selected) runIds.add(repo.insertRun(expId, m.id(), m.providerCode(), m.modelIdentifier(), 1, null, demo));
-            return new PreparedExperiment(expId, runIds);
-        });
+        return new Plan(selected, promptId, versionId, title, resolved, template, format, schema);
     }
 
     public RunView retry(AuthUser u, long runId, boolean wait) {

@@ -5,6 +5,7 @@ import { get, post, put } from "../api";
 import { useAuth } from "../auth";
 import FeedbackImprovePanel from "../components/FeedbackImprovePanel";
 import SchemaFromExample from "../components/SchemaFromExample";
+import VersionDiff from "../components/VersionDiff";
 import { Alert } from "../components/ui/alert";
 import { Button, buttonVariants } from "../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, SectionLabel } from "../components/ui/card";
@@ -188,6 +189,8 @@ function PromptDetail({
   const p = useLoad(() => get<Prompt>(`/api/prompts/${id}`), [id]);
   const versions = useLoad(() => get<PromptVersion[]>(`/api/prompts/${id}/versions`), [id]);
   const [view, setView] = useState<PromptVersion | null>(null);
+  const [compareFrom, setCompareFrom] = useState<number | null>(null);
+  const [rolling, setRolling] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [saveNotice, setSaveNotice] = useState("");
 
@@ -205,6 +208,29 @@ function PromptDetail({
     } catch (e) {
       setError(e);
       toastError("Could not update status");
+    }
+  };
+
+  const canRollback = prompt.canEdit && prompt.status !== "ARCHIVED";
+  const currentNo = prompt.currentVersion?.versionNumber;
+
+  const rollback = async (n: number) => {
+    setError(null);
+    setRolling(true);
+    try {
+      const np = await post<Prompt>(`/api/prompts/${id}/versions/${n}/restore`, {});
+      p.setData(np);
+      versions.reload();
+      onChanged();
+      setCompareFrom(null);
+      const note = `Rolled back: v${np.currentVersion?.versionNumber} now has v${n}'s content${np.status === "DRAFT" && prompt.status === "APPROVED" ? " and the prompt is back in DRAFT for approval" : ""}`;
+      setSaveNotice(note);
+      success("Rolled back", `v${n} restored as v${np.currentVersion?.versionNumber}`);
+    } catch (e) {
+      setError(e);
+      toastError("Could not roll back");
+    } finally {
+      setRolling(false);
     }
   };
 
@@ -278,8 +304,13 @@ function PromptDetail({
       )}
 
       <Card>
-        <CardHeader className="border-b border-[var(--border)] pb-3">
+        <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-[var(--border)] pb-3">
           <CardTitle>Version history (immutable)</CardTitle>
+          {(versions.data?.length ?? 0) > 1 && (
+            <Button size="sm" variant="outline" onClick={() => setCompareFrom(compareFrom === null ? Math.max(1, (currentNo ?? 2) - 1) : null)}>
+              {compareFrom === null ? "Compare versions" : "Close comparison"}
+            </Button>
+          )}
         </CardHeader>
         <CardContent className="space-y-4">
           <Table>
@@ -300,15 +331,33 @@ function PromptDetail({
                   <TableCell className="text-[12.5px]">{v.outputFormat}{v.outputSchema ? " + schema" : ""}</TableCell>
                   <TableCell className="text-[12.5px] text-[var(--text-muted)]">{v.changeNote || "–"}</TableCell>
                   <TableCell className="text-right">
-                    <Button size="sm" variant="outline" onClick={() => setView(view?.id === v.id ? null : v)}>
-                      {view?.id === v.id ? "Hide" : "View"}
-                    </Button>
+                    <div className="flex justify-end gap-1.5">
+                      {v.versionNumber !== currentNo && (
+                        <Button size="sm" variant="ghost" onClick={() => { setView(null); setCompareFrom(v.versionNumber); }}>
+                          Compare
+                        </Button>
+                      )}
+                      <Button size="sm" variant="outline" onClick={() => setView(view?.id === v.id ? null : v)}>
+                        {view?.id === v.id ? "Hide" : "View"}
+                      </Button>
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
           {view && <VersionView v={view} />}
+          {compareFrom !== null && versions.data && (
+            <VersionDiff
+              key={`${compareFrom}-${currentNo}`}
+              versions={versions.data}
+              currentNumber={currentNo}
+              initialLeft={compareFrom}
+              canRollback={canRollback}
+              busy={rolling}
+              onRollback={rollback}
+            />
+          )}
         </CardContent>
       </Card>
     </div>

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useState } from "react";
 import { Link } from "react-router-dom";
 import { get } from "../api";
+import Budgets from "../components/Budgets";
 import { Alert } from "../components/ui/alert";
 import { ProviderBadge } from "../components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle, SectionLabel } from "../components/ui/card";
@@ -81,6 +82,8 @@ export default function Usage() {
       </Card>
 
       <ErrorBox error={d.error} />
+
+      <Budgets />
 
       {d.loading && !d.data && (
         <div className="space-y-4">
