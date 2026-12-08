@@ -387,8 +387,9 @@ public class DemoAdapter implements ModelAdapter {
             } else if (q.matches(".*\\b(?:what(?:'s| is)\\s+my|tell\\s+m[ey]{1,2}(?:\\s+my)?)\\s+(?:in[a-z]{1,8}t(?:\\s+topic)?|topic|hobb(?:y|ies)|favorite\\s+subject)\\b.*")
                     || q.matches(".*\\bwhat\\s+do\\s+i\\s+like\\b.*")) {
                 Optional<MemLine> intMem = clear.stream()
-                        .filter(m -> "hobbies".equals(m.key()) || "education_level".equals(m.key()) || m.key().startsWith("custom.interest"))
-                        .findFirst();
+                        .filter(m -> "hobbies".equals(m.key()) || m.key().startsWith("custom.interest"))
+                        .findFirst()
+                        .or(() -> clear.stream().filter(m -> "education_level".equals(m.key())).findFirst());
                 if (intMem.isPresent()) {
                     String val = stripOrigin(intMem.get().valAndOrigin()).replaceFirst("(?i)^interested\\s+in\\s+", "");
                     body = "Your interest topic is **" + val + "**.";

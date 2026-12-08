@@ -253,6 +253,7 @@ class MemoryAskIT extends TestSupport {
                     List.of("PROFILE", "PREFERENCE", "WORK", "EDUCATION", "PERSONAL", "GOAL", "OTHER"));
         }
         long m1 = modelId("gpt-6-luna");
+        doPost("consumer", "/api/memory", Map.of("type", "EDUCATION", "key", "education_level", "text", "Nursing student"), 200);
 
         // Turn 1: mention interest topic + ask quantum physics
         JsonNode start = doPost("consumer", "/api/ask/conversations", Map.of(
