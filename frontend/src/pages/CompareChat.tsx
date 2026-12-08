@@ -20,14 +20,16 @@ import {
   Scale,
   Send,
   Settings as SettingsIcon,
+  Square,
   Star,
   ThumbsDown,
   ThumbsUp,
   Trash2,
   X,
 } from "lucide-react";
-import { get, patch, post, put } from "../api";
+import { get, patch, post, put, streamSse } from "../api";
 import { useAuth } from "../auth";
+import AnswerView from "../components/AnswerView";
 import Markdown from "../components/Markdown";
 import ModelPicker from "../components/ModelPicker";
 import { Alert } from "../components/ui/alert";
@@ -434,6 +436,9 @@ function Session({
   const [judgingTurnId, setJudgingTurnId] = useState<number | null>(null);
 
   const feedRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => abortRef.current?.abort(), [id]);
 
   useEffect(() => {
     if (d.data) setTurns(d.data.turns);
@@ -491,21 +496,55 @@ function Session({
             ? {
                 ...t,
                 replies: t.replies.map((x) =>
-                  x.modelId === modelId ? { ...x, status: "RUNNING" as const, errorMessage: null } : x
+                  x.modelId === modelId
+                    ? { ...x, status: "RUNNING" as const, content: "", ttftMs: null, streaming: true, errorMessage: null }
+                    : x
                 ),
               }
             : t
         )
       );
     }
+    let finished: CompareReply | null = null;
     try {
-      const r = await post<CompareReply>(`/api/compare-chats/turns/${turnId}/answers/${modelId}`, undefined, {
-        retry,
+      await streamSse<any>(`/api/compare-chats/turns/${turnId}/answers/${modelId}/stream`, undefined, {
+        query: { retry },
+        onEvent: (ev) => {
+          if (ev.type === "delta") {
+            setTurns((ts) =>
+              ts.map((t) =>
+                t.id === turnId
+                  ? {
+                      ...t,
+                      replies: t.replies.map((x) =>
+                        x.modelId === modelId
+                          ? {
+                              ...x,
+                              status: "RUNNING",
+                              streaming: true,
+                              content: (x.content ?? "") + (ev.text ?? ""),
+                              ttftMs: ev.ttftMs ?? x.ttftMs,
+                            }
+                          : x
+                      ),
+                    }
+                  : t
+              )
+            );
+          } else if ((ev.type === "done" || ev.type === "error") && ev.reply) {
+            const reply: CompareReply = { ...ev.reply, streaming: false, ttftMs: ev.ttftMs ?? ev.reply.ttftMs };
+            finished = reply;
+            updateReply(reply);
+          }
+        },
       });
-      updateReply(r);
-      return r;
+      if (!finished) {
+        finished = await post<CompareReply>(`/api/compare-chats/turns/${turnId}/answers/${modelId}`, undefined, { retry });
+        updateReply(finished);
+      }
+      return finished;
     } catch (e) {
-      setErr(e);
+      if ((e as Error)?.name !== "AbortError") setErr(e);
       return null;
     }
   }
@@ -523,24 +562,92 @@ function Session({
     }
   }
 
+  function cancelAsk() {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setSending(false);
+    setTimeout(() => d.reload(), 150);
+  }
+
   async function ask() {
     const q = question.trim();
     if (!q || sending || d.data?.session.archived) return;
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
     setSending(true);
     setErr(null);
+
+    let streamedTurnId: number | null = null;
+    const completedByModel = new Map<number, CompareReply>();
+
     try {
-      const t = await post<CompareTurn>(`/api/compare-chats/${id}/turns`, { question: q });
-      setQuestion("");
-      setTurns((ts) => [...ts, t]);
-      onChanged();
-      const results = await Promise.all(t.replies.map((r) => runAnswer(t.id, r.modelId, false)));
-      if (autoJudge && d.data?.session.judgeModelId && results.filter((r) => r?.status === "COMPLETE").length >= 2) {
-        await judgeTurn(t.id);
+      await streamSse<any>(`/api/compare-chats/${id}/turns/stream`, { question: q }, {
+        signal: ac.signal,
+        onEvent: (ev) => {
+          if (ev.type === "init" && ev.turn) {
+            const initTurn: CompareTurn = {
+              ...ev.turn,
+              replies: (ev.turn.replies as CompareReply[]).map((r) => ({ ...r, streaming: r.status === "RUNNING" })),
+            };
+            streamedTurnId = initTurn.id;
+            setQuestion("");
+            setTurns((ts) => [...ts, initTurn]);
+            onChanged();
+          } else if (ev.type === "delta" && streamedTurnId !== null) {
+            setTurns((ts) =>
+              ts.map((t) =>
+                t.id === streamedTurnId
+                  ? {
+                      ...t,
+                      replies: t.replies.map((x) =>
+                        x.id === ev.replyId || (!ev.replyId && x.modelId === ev.modelId)
+                          ? {
+                              ...x,
+                              status: "RUNNING",
+                              streaming: true,
+                              content: (x.content ?? "") + (ev.text ?? ""),
+                              ttftMs: ev.ttftMs ?? x.ttftMs,
+                            }
+                          : x
+                      ),
+                    }
+                  : t
+              )
+            );
+          } else if ((ev.type === "done" || ev.type === "error") && ev.reply) {
+            const finalReply: CompareReply = {
+              ...ev.reply,
+              streaming: false,
+              ttftMs: ev.ttftMs ?? ev.reply.ttftMs,
+            };
+            completedByModel.set(finalReply.modelId, finalReply);
+            updateReply(finalReply);
+          }
+        },
+      });
+
+      if (streamedTurnId !== null && !ac.signal.aborted) {
+        const expectedModels = (d.data?.models ?? []).map((m) => m.id);
+        const missing = expectedModels.filter((mid) => !completedByModel.has(mid));
+        if (missing.length > 0) {
+          const rest = await Promise.all(missing.map((mid) => runAnswer(streamedTurnId!, mid, false)));
+          for (const r of rest) if (r) completedByModel.set(r.modelId, r);
+        }
+        const okCount = Array.from(completedByModel.values()).filter((r) => r.status === "COMPLETE").length;
+        if (autoJudge && d.data?.session.judgeModelId && okCount >= 2) {
+          await judgeTurn(streamedTurnId);
+        }
+        setStatsTick((x) => x + 1);
       }
-      setStatsTick((x) => x + 1);
     } catch (e) {
-      setErr(e);
+      if ((e as Error)?.name === "AbortError") {
+        toast.info("Stopped streaming");
+      } else {
+        setErr(e);
+      }
     } finally {
+      if (abortRef.current === ac) abortRef.current = null;
       setSending(false);
     }
   }
@@ -727,11 +834,22 @@ function Session({
           <div className="font-mono text-[11px] text-[var(--text-muted)]">{r.modelIdentifier}</div>
         )}
 
-        {r.status === "RUNNING" && (
-          <div className="py-2">
-            <Spinner label="Generating…" />
-          </div>
-        )}
+        {r.status === "RUNNING" &&
+          (r.content ? (
+            <div className="space-y-1.5">
+              <div className="text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--text)]">
+                {r.content}
+                <span className="streaming-cursor" aria-hidden="true" />
+              </div>
+              {r.ttftMs !== null && r.ttftMs !== undefined && (
+                <div className="font-mono text-[10.5px] text-[var(--text-muted)]">TTFT {fmtNum(r.ttftMs)} ms</div>
+              )}
+            </div>
+          ) : (
+            <div className="py-2">
+              <Spinner label="Generating…" />
+            </div>
+          ))}
 
         {r.status === "FAILED" && (
           <Alert tone="error" className="space-y-2">
@@ -749,9 +867,13 @@ function Session({
         )}
 
         {r.status === "COMPLETE" && !isEditing && (
-          <div className="text-[13px] leading-relaxed text-[var(--text)]">
-            <Markdown text={r.content} />
-          </div>
+          <AnswerView
+            text={r.content}
+            defaultMode="text"
+            storageKey={`compare-reply-${r.id}`}
+            downloadFilename={`${r.modelDisplayName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-turn-${t.id}.json`}
+            maxHeightClass="max-h-80"
+          />
         )}
 
         {r.status === "COMPLETE" && isEditing && (
@@ -898,6 +1020,9 @@ function Session({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+              {r.ttftMs !== null && r.ttftMs !== undefined && (
+                <span title="Time to first token">TTFT {fmtNum(r.ttftMs)} ms</span>
+              )}
               <span>{r.latencyMs !== null ? `${fmtNum(r.latencyMs)} ms` : "—"}</span>
               {showColumnMeta && <span>{usageLine(r.usage)}</span>}
               {r.usage?.totalCost !== null && r.usage?.totalCost !== undefined && (
@@ -1422,6 +1547,51 @@ function Session({
               </CardContent>
             </Card>
           )}
+          {/* Quick preference vote bar once all models finish on the latest turn */}
+          {(() => {
+            const latest = turns[turns.length - 1];
+            if (!latest) return null;
+            const anyRunning = latest.replies.some((r) => r.status === "RUNNING");
+            const completed = latest.replies.filter((r) => r.status === "COMPLETE");
+            if (anyRunning || completed.length < 2) return null;
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)] px-3 py-2.5">
+                <div className="flex items-center gap-2 text-[12.5px]">
+                  <span className="font-medium text-[var(--text)]">Which answer do you prefer?</span>
+                  <span className="font-mono text-[11px] text-[var(--text-muted)]">Q{turns.length}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {completed.map((r) => {
+                    const picked = latest.bestModelId === r.modelId;
+                    return (
+                      <Button
+                        key={r.id}
+                        size="sm"
+                        variant={picked ? "default" : "outline"}
+                        disabled={session.archived}
+                        className="h-7 px-2.5 text-[12px]"
+                        onClick={() => void markBest(latest.id, picked ? null : r.modelId)}
+                      >
+                        <Star className={cn("h-3 w-3", picked && "fill-current")} />
+                        <span>{r.modelDisplayName}</span>
+                      </Button>
+                    );
+                  })}
+                  {latest.bestModelId !== null && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={session.archived}
+                      className="h-7 px-2 text-[11.5px] text-[var(--text-muted)]"
+                      onClick={() => void markBest(latest.id, null)}
+                    >
+                      Clear
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Judge verdicts strip */}
           {turns.some(
@@ -1527,10 +1697,18 @@ function Session({
                       : "Pick a judge model in Settings to auto-grade"}
                   </span>
                 </label>
-                <Button disabled={sending || !question.trim() || session.archived} onClick={() => void ask()}>
-                  <Send className="h-3.5 w-3.5" />
-                  {sending ? "Asking…" : `Ask ${models.length} models`}
-                </Button>
+                <div className="flex items-center gap-2">
+                  {sending && (
+                    <Button variant="outline" onClick={cancelAsk}>
+                      <Square className="h-3.5 w-3.5" />
+                      Stop
+                    </Button>
+                  )}
+                  <Button disabled={sending || !question.trim() || session.archived} onClick={() => void ask()}>
+                    <Send className="h-3.5 w-3.5" />
+                    {sending ? "Streaming…" : `Ask ${models.length} models`}
+                  </Button>
+                </div>
               </div>
             </CardContent>
           </Card>

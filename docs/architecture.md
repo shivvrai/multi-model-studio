@@ -35,12 +35,12 @@ Each chat turn is built in this order:
 2. The thread summary, written by the user. No AI call is made to produce it.
 3. Up to **5** memories, ordered pinned first, then thread scope, then full-text rank against the new message.
 4. Up to **3** relevant older messages that fall outside the recent window, found by `websearch_to_tsquery`/OR keyword `tsquery` against `conversation_messages.search_vector`.
-5. The **8** most recent messages.
+5. The **20** most recent messages.
 6. The new message.
 
 `FAILED` assistant replies are stored and shown in the UI, but they are never used as context. Duplicates are removed: a memory that repeats a message, or a relevant message that is already in the recent window, is included only once.
 
-The default budget is 16,000 characters. When a package is over budget, it is trimmed in this order:
+The default budget is 32,000 characters. When a package is over budget, it is trimmed in this order:
 1. Relevant older messages.
 2. Unpinned memories.
 3. The oldest recent messages, keeping at least 2.

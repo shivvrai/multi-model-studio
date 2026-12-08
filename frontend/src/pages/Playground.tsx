@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { CheckCircle2, Play, ShieldAlert } from "lucide-react";
-import { get, post } from "../api";
+import { CheckCircle2, Play, ShieldAlert, Square } from "lucide-react";
+import { get, post, streamSse } from "../api";
 import { useAuth } from "../auth";
 import ExperimentResults from "../components/ExperimentResults";
 import ModelPicker from "../components/ModelPicker";
@@ -13,7 +13,7 @@ import { Label, Textarea } from "../components/ui/input";
 import { NativeSelect } from "../components/ui/select";
 import { Skeleton } from "../components/ui/skeleton";
 import { useToast } from "../components/ui/toast";
-import type { Experiment, Model, Page, Prompt, PromptVariable } from "../types";
+import type { Experiment, Model, Page, Prompt, PromptVariable, Run } from "../types";
 import { ErrorBox, NoModels, fmtUsd, useLoad } from "../ui";
 
 const VAR_RE = /\{\{\s*([A-Za-z_][A-Za-z0-9_]{0,63})\s*}}/g;
@@ -48,9 +48,13 @@ export default function Playground() {
   const [schemaText, setSchemaText] = useState("");
   const [selected, setSelected] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
+  const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [exp, setExp] = useState<Experiment | null>(null);
   const [schemaCheck, setSchemaCheck] = useState<{ valid: boolean; problems: string[] } | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const executable = (prompts.data?.items ?? []).filter((p) => p.canExecute);
   const prompt = executable.find((p) => p.id === promptId);
@@ -111,9 +115,21 @@ export default function Playground() {
   }, [system, template, values, varNames, declared, selected, models.data, settingsMaxOut, format, schemaText]);
   const overLimit = estimate.filter((e) => e.tokens + e.maxOut > e.contextWindowTokens);
 
+  function cancelStream() {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setStreaming(false);
+    setBusy(false);
+  }
+
   async function run() {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
     setBusy(true);
+    setStreaming(true);
     setError(null);
+    let started = false;
     try {
       let schema: unknown = null;
       if (format === "JSON" && schemaText.trim()) {
@@ -126,13 +142,68 @@ export default function Playground() {
       const body: Record<string, unknown> = { values, modelIds: selected, outputFormat: format, outputSchema: format === "JSON" ? schema : null };
       if (prompt) body.promptId = prompt.id;
       else Object.assign(body, { systemInstructions: system, userTemplate: template, variables: declared });
-      const created = await post<Experiment>("/api/experiments", body);
-      setExp(created);
-      success("Experiment started", `${selected.length} model(s) running`);
+
+      await streamSse<any>("/api/experiments/stream", body, {
+        signal: ac.signal,
+        onEvent: (ev) => {
+          if (ev.type === "init" && ev.experiment) {
+            started = true;
+            const seeded: Experiment = {
+              ...ev.experiment,
+              runs: (ev.experiment.runs as Run[]).map((r) => ({
+                ...r,
+                status: r.status === "PENDING" ? "RUNNING" : r.status,
+                streaming: r.status === "PENDING" || r.status === "RUNNING",
+                responseText: r.responseText ?? "",
+              })),
+            };
+            setExp(seeded);
+            setBusy(false);
+            success("Streaming started", `${selected.length} model(s) running in parallel`);
+          } else if (ev.type === "delta") {
+            setExp((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    runs: prev.runs.map((r) =>
+                      r.id === ev.runId || (!ev.runId && r.modelId === ev.modelId)
+                        ? {
+                            ...r,
+                            status: "RUNNING",
+                            streaming: true,
+                            responseText: (r.responseText ?? "") + (ev.text ?? ""),
+                            ttftMs: ev.ttftMs ?? r.ttftMs,
+                          }
+                        : r
+                    ),
+                  }
+                : prev
+            );
+          } else if ((ev.type === "done" || ev.type === "error") && ev.run) {
+            const finished: Run = { ...ev.run, streaming: false, ttftMs: ev.ttftMs ?? ev.run.ttftMs };
+            setExp((prev) => {
+              if (!prev) return prev;
+              const nextRuns = prev.runs.map((r) => (r.id === finished.id ? finished : r));
+              const complete = nextRuns.every((r) => r.status !== "PENDING" && r.status !== "RUNNING");
+              return { ...prev, runs: nextRuns, complete };
+            });
+          } else if (ev.type === "complete") {
+            setExp((prev) => (prev ? { ...prev, complete: true } : prev));
+          }
+        },
+      });
     } catch (e) {
-      setError(e);
-      toastError("Failed to start run");
+      if ((e as Error)?.name === "AbortError") {
+        toastError("Stream cancelled");
+      } else if (!started) {
+        setError(e);
+        toastError("Failed to start run");
+      } else {
+        setError(e);
+      }
     } finally {
+      if (abortRef.current === ac) abortRef.current = null;
+      setStreaming(false);
       setBusy(false);
     }
   }
@@ -382,15 +453,29 @@ export default function Playground() {
 
             <ErrorBox error={error} />
 
-            <Button
-              variant="default"
-              className="w-full"
-              disabled={busy || selected.length === 0 || (!prompt && !template.trim()) || (!prompt && !canAdhoc)}
-              onClick={run}
-            >
-              <Play className="h-3.5 w-3.5" />
-              <span>{busy ? "Starting…" : `Run on ${selected.length} model${selected.length === 1 ? "" : "s"}`}</span>
-            </Button>
+            <div className="flex gap-2">
+              <Button
+                variant="default"
+                className="flex-1"
+                disabled={busy || streaming || selected.length === 0 || (!prompt && !template.trim()) || (!prompt && !canAdhoc)}
+                onClick={run}
+              >
+                <Play className="h-3.5 w-3.5" />
+                <span>
+                  {busy
+                    ? "Starting…"
+                    : streaming
+                      ? "Streaming…"
+                      : `Run on ${selected.length} model${selected.length === 1 ? "" : "s"}`}
+                </span>
+              </Button>
+              {streaming && (
+                <Button variant="outline" onClick={cancelStream}>
+                  <Square className="h-3.5 w-3.5" />
+                  <span>Cancel</span>
+                </Button>
+              )}
+            </div>
 
             {me?.executionMode === "DEMO" && (
               <div className="text-[11.5px] text-[var(--text-muted)]">
@@ -401,7 +486,15 @@ export default function Playground() {
         </Card>
       </div>
 
-      {exp && <ExperimentResults key={exp.id} experimentId={exp.id} initial={exp} />}
+      {exp && (
+        <ExperimentResults
+          key={exp.id}
+          experimentId={exp.id}
+          initial={exp}
+          streaming={streaming}
+          onCancelStream={streaming ? cancelStream : undefined}
+        />
+      )}
     </div>
   );
 }

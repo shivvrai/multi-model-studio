@@ -1,23 +1,44 @@
-import { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
-import { ApiError, get } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, Square } from "lucide-react";
+import { ApiError, get, streamSse } from "../api";
 import { useAuth } from "../auth";
-import type { Experiment } from "../types";
+import type { Experiment, Run } from "../types";
 import { Badge, ErrorBox, fmtDate } from "../ui";
 import { Button } from "./ui/button";
 import { Card, CardContent } from "./ui/card";
 import { CodeViewer } from "./ui/code-viewer";
+import { useToast } from "./ui/toast";
 import RunCard from "./RunCard";
 
-/** Shows one experiment side by side and polls until every run has finished. */
-export default function ExperimentResults({ experimentId, initial }: { experimentId: number; initial?: Experiment }) {
+/** Shows one experiment side by side; uses SSE updates while streaming and polls otherwise until complete. */
+export default function ExperimentResults({
+  experimentId,
+  initial,
+  streaming = false,
+  onCancelStream,
+}: {
+  experimentId: number;
+  initial?: Experiment;
+  streaming?: boolean;
+  onCancelStream?: () => void;
+}) {
   const { me } = useAuth();
+  const { info } = useToast();
   const [exp, setExp] = useState<Experiment | null>(initial ?? null);
   const [error, setError] = useState<unknown>(null);
   const [tick, setTick] = useState(0);
   const [showPrompt, setShowPrompt] = useState(false);
+  const [retryingRunIds, setRetryingRunIds] = useState<number[]>([]);
+  const retryAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    if (initial) setExp(initial);
+  }, [initial]);
+
+  useEffect(() => () => retryAbortRef.current?.abort(), [experimentId]);
+
+  useEffect(() => {
+    if (streaming || retryingRunIds.length > 0) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     let retryDelay = 1000;
@@ -42,7 +63,68 @@ export default function ExperimentResults({ experimentId, initial }: { experimen
     };
     load();
     return () => { live = false; clearTimeout(timer); };
-  }, [experimentId, tick]);
+  }, [experimentId, tick, streaming, retryingRunIds.length]);
+
+  async function retryStream(oldRunId: number) {
+    const ac = new AbortController();
+    retryAbortRef.current = ac;
+    setRetryingRunIds((ids) => [...ids, oldRunId]);
+    let spawnedRunId: number | null = null;
+    try {
+      await streamSse<any>(`/api/runs/${oldRunId}/retry/stream`, undefined, {
+        signal: ac.signal,
+        onEvent: (ev) => {
+          if (ev.type === "init" && ev.run) {
+            const newRun: Run = { ...ev.run, status: "RUNNING", streaming: true, responseText: "" };
+            spawnedRunId = newRun.id;
+            info("Retry started", newRun.modelDisplayName);
+            setExp((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    complete: false,
+                    runs: prev.runs.map((r) => (r.id === oldRunId ? { ...r, superseded: true } : r)).concat(newRun),
+                  }
+                : prev
+            );
+          } else if (ev.type === "delta" && (spawnedRunId !== null || ev.runId)) {
+            const targetId = spawnedRunId ?? ev.runId;
+            setExp((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    runs: prev.runs.map((r) =>
+                      r.id === targetId
+                        ? {
+                            ...r,
+                            status: "RUNNING",
+                            streaming: true,
+                            responseText: (r.responseText ?? "") + (ev.text ?? ""),
+                            ttftMs: ev.ttftMs ?? r.ttftMs,
+                          }
+                        : r
+                    ),
+                  }
+                : prev
+            );
+          } else if ((ev.type === "done" || ev.type === "error") && ev.run) {
+            const doneRun: Run = { ...ev.run, streaming: false, ttftMs: ev.ttftMs ?? ev.run.ttftMs };
+            setExp((prev) => {
+              if (!prev) return prev;
+              const nextRuns = prev.runs.map((r) => (r.id === doneRun.id ? doneRun : r));
+              const complete = nextRuns.every((r) => r.status !== "PENDING" && r.status !== "RUNNING");
+              return { ...prev, runs: nextRuns, complete };
+            });
+          }
+        },
+      });
+    } catch (e) {
+      if ((e as Error)?.name !== "AbortError") throw e;
+    } finally {
+      setRetryingRunIds((ids) => ids.filter((id) => id !== oldRunId));
+      setTick((t) => t + 1);
+    }
+  }
 
   if (error && !exp) return <ErrorBox error={error} />;
   if (!exp) return null;
@@ -63,7 +145,13 @@ export default function ExperimentResults({ experimentId, initial }: { experimen
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge value={exp.executionMode} />
           <Badge value={exp.outputFormat} tone="neutral" />
-          {!exp.complete && <Badge value="RUNNING" />}
+          {!exp.complete && <Badge value={streaming ? "STREAMING" : "RUNNING"} />}
+          {streaming && onCancelStream && (
+            <Button size="sm" variant="outline" onClick={onCancelStream}>
+              <Square className="h-3 w-3" />
+              <span>Stop</span>
+            </Button>
+          )}
         </div>
       </div>
 
@@ -97,6 +185,7 @@ export default function ExperimentResults({ experimentId, initial }: { experimen
             format={exp.outputFormat}
             canRetry={exp.userId === me?.id || !!me?.roles.includes("ADMIN")}
             onRetried={() => setTick((t) => t + 1)}
+            onStreamRetry={retryStream}
           />
         ))}
       </div>

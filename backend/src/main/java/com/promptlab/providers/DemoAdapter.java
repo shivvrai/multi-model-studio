@@ -26,6 +26,44 @@ public class DemoAdapter implements ModelAdapter {
 
     @Override
     public ProviderResult execute(ProviderRequest r) {
+        Prepared p = prepare(r, null);
+        sleep(150 + Math.floorMod(p.seed(), 450));
+        return p.result();
+    }
+
+    @Override
+    public ProviderResult stream(ProviderRequest r, StreamListener listener, CancellationHandle cancel) {
+        long startNanos = System.nanoTime();
+        Prepared p = prepare(r, cancel);
+        sleepCancellable(80 + Math.floorMod(p.seed(), 160), cancel);
+
+        String text = p.result().text();
+        List<String> chunks = chunkText(text);
+        boolean sentFirst = false;
+        Integer ttftMs = null;
+        for (int i = 0; i < chunks.size(); i++) {
+            checkCancelled(cancel);
+            String chunk = chunks.get(i);
+            if (!chunk.isEmpty()) {
+                if (!sentFirst) {
+                    sentFirst = true;
+                    ttftMs = (int) ((System.nanoTime() - startNanos) / 1_000_000);
+                    listener.onFirstToken(ttftMs);
+                }
+                listener.onDelta(chunk);
+            }
+            if (i + 1 < chunks.size()) {
+                sleepCancellable(12, cancel);
+            }
+        }
+        Map<String, Object> meta = new LinkedHashMap<>(p.result().metadata());
+        if (ttftMs != null) meta.put("ttftMs", ttftMs);
+        return new ProviderResult(text, p.result().usage(), p.result().structuredOutputMode(), meta, true);
+    }
+
+    private record Prepared(ProviderResult result, long seed) {}
+
+    private Prepared prepare(ProviderRequest r, CancellationHandle cancel) {
         String all = (r.system() == null ? "" : r.system()) + "\n" + String.join("\n", r.messages().stream().map(ChatMessage::content).toList());
         Matcher m = INJECT.matcher(all);
         while (m.find()) {
@@ -33,7 +71,7 @@ public class DemoAdapter implements ModelAdapter {
             if (target == null || target.equals(r.providerCode()) || target.equals(r.modelIdentifier())) {
                 if (m.group(1).equals("flaky") && r.attempt() > 1) continue;
                 if (m.group(1).equals("timeout")) {
-                    sleep(60_000); // the gateway's timeout cancels this
+                    sleepCancellable(60_000, cancel); // the gateway's timeout cancels this
                 }
                 throw new ProviderException(ProviderException.Type.PROVIDER_ERROR,
                         "Simulated provider failure for " + r.modelIdentifier() + " (demo failure injection)");
@@ -42,7 +80,6 @@ public class DemoAdapter implements ModelAdapter {
         List<ChatMessage> msgs = Conversations.normalize(r.messages());
         String last = msgs.get(msgs.size() - 1).content();
         long seed = Objects.hash(r.modelIdentifier(), all);
-        sleep(150 + Math.floorMod(seed, 450));
 
         String text;
         String mode = "NONE";
@@ -57,7 +94,42 @@ public class DemoAdapter implements ModelAdapter {
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("simulated", true);
         meta.put("note", "DEMO mode: deterministic simulated output. No provider was called and nothing was billed.");
-        return new ProviderResult(text, usage, mode, meta, true);
+        return new Prepared(new ProviderResult(text, usage, mode, meta, true), seed);
+    }
+
+    private static List<String> chunkText(String text) {
+        if (text == null || text.isEmpty()) return List.of();
+        List<String> out = new ArrayList<>();
+        int step = Math.max(8, Math.min(18, text.length() / 12 + 1));
+        for (int i = 0; i < text.length(); ) {
+            int end = Math.min(text.length(), i + step);
+            while (end < text.length() && !Character.isWhitespace(text.charAt(end)) && end - i < step + 6) {
+                end++;
+            }
+            out.add(text.substring(i, end));
+            i = end;
+        }
+        return out;
+    }
+
+    private static void checkCancelled(CancellationHandle cancel) {
+        if (cancel != null && cancel.isCancelled()) {
+            throw new ProviderException(ProviderException.Type.TIMEOUT, "Demo stream was cancelled");
+        }
+    }
+
+    private static void sleepCancellable(long ms, CancellationHandle cancel) {
+        if (cancel == null) {
+            sleep(ms);
+            return;
+        }
+        long end = System.currentTimeMillis() + ms;
+        while (true) {
+            checkCancelled(cancel);
+            long rem = end - System.currentTimeMillis();
+            if (rem <= 0) return;
+            sleep(Math.min(rem, 50));
+        }
     }
 
     private static String chatText(ProviderRequest r, List<ChatMessage> msgs, String last) {

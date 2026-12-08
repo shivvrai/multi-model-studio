@@ -1,33 +1,30 @@
 import { useState } from "react";
-import { Download, RotateCcw } from "lucide-react";
+import { RotateCcw } from "lucide-react";
 import { post } from "../api";
 import type { Run } from "../types";
-import { Badge, CopyButton, ErrorBox, Spinner, download, fmtNum, fmtUsd } from "../ui";
+import { Badge, CopyButton, ErrorBox, Spinner, fmtNum, fmtUsd } from "../ui";
+import AnswerView from "./AnswerView";
 import { Alert } from "./ui/alert";
 import { ProviderBadge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardFooter, CardHeader } from "./ui/card";
 import { CodeViewer } from "./ui/code-viewer";
-import Markdown from "./Markdown";
 import { useToast } from "./ui/toast";
 
 const SOURCE_LABEL: Record<string, string> = { PROVIDER: "provider-reported", ESTIMATED: "estimated", DEMO: "demo" };
-
-function pretty(text: string | null) {
-  if (!text) return "";
-  try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; }
-}
 
 export default function RunCard({
   run,
   format,
   canRetry,
   onRetried,
+  onStreamRetry,
 }: {
   run: Run;
   format: "TEXT" | "JSON";
   canRetry: boolean;
   onRetried: () => void;
+  onStreamRetry?: (runId: number) => Promise<void>;
 }) {
   const { error: toastError, info } = useToast();
   const [retrying, setRetrying] = useState(false);
@@ -35,7 +32,7 @@ export default function RunCard({
 
   const busy = run.status === "PENDING" || run.status === "RUNNING";
   const failed = run.status === "FAILED" || run.status === "TIMEOUT";
-  const output = format === "JSON" && run.jsonParseStatus === "VALID" ? pretty(run.responseText) : run.responseText ?? "";
+  const ttft = run.ttftMs ?? (typeof run.providerMetadata?.ttftMs === "number" ? run.providerMetadata.ttftMs : null);
 
   return (
     <Card className={failed ? "border-[var(--error-border)]" : undefined}>
@@ -55,7 +52,31 @@ export default function RunCard({
       </CardHeader>
 
       <CardContent className="space-y-3">
-        {busy && <Spinner label={run.status === "PENDING" ? "Queued…" : "Waiting for the model…"} />}
+        {busy && !(run.streaming && run.responseText) && (
+          <div className="space-y-2">
+            {format === "JSON" && run.streaming && (
+              <div className="flex items-center gap-2 text-[12px] text-[var(--text-muted)]">
+                <Badge value="validating…" tone="neutral" />
+              </div>
+            )}
+            <Spinner label={run.status === "PENDING" ? "Queued…" : "Waiting for the model…"} />
+          </div>
+        )}
+
+        {busy && run.streaming && run.responseText && (
+          <div className="space-y-2.5">
+            {format === "JSON" && (
+              <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-muted)]">
+                <Badge value="validating…" tone="neutral" />
+                <span>Validating JSON schema once the stream ends</span>
+              </div>
+            )}
+            <pre className="max-h-72 overflow-auto rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)] p-3 font-mono text-[12px] leading-relaxed text-[var(--text)] whitespace-pre-wrap break-words">
+              {run.responseText}
+              <span className="streaming-cursor" aria-hidden="true" />
+            </pre>
+          </div>
+        )}
 
         {failed && (
           <div className="space-y-2.5">
@@ -72,9 +93,13 @@ export default function RunCard({
                   setRetrying(true);
                   setError(null);
                   try {
-                    await post(`/api/runs/${run.id}/retry`);
-                    info("Retry started", run.modelDisplayName);
-                    onRetried();
+                    if (onStreamRetry) {
+                      await onStreamRetry(run.id);
+                    } else {
+                      await post(`/api/runs/${run.id}/retry`);
+                      info("Retry started", run.modelDisplayName);
+                      onRetried();
+                    }
                   } catch (e) {
                     setError(e);
                     toastError("Retry failed");
@@ -126,34 +151,16 @@ export default function RunCard({
               </>
             )}
 
-            {output ? (
-              format === "JSON" ? (
-                run.jsonParseStatus === "VALID" ? (
-                  <CodeViewer code={output} language="json" title="Response JSON" maxHeightClass="max-h-72" />
-                ) : (
-                  <pre className="max-h-72 overflow-auto rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)] p-3 font-mono text-[12px] leading-relaxed text-[var(--text)] whitespace-pre-wrap break-words">
-                    {output}
-                  </pre>
-                )
-              ) : (
-                <div className="max-h-72 overflow-auto rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)]/40 p-3 text-[13px] leading-relaxed text-[var(--text)]">
-                  <Markdown text={output} />
-                </div>
-              )
-            ) : (
-              <div className="rounded-[8px] border border-dashed border-[var(--border)] p-3 text-[12px] text-[var(--text-muted)]">
-                (empty response)
-              </div>
-            )}
+            <AnswerView
+              text={run.responseText ?? ""}
+              defaultMode={format === "JSON" ? "json" : "text"}
+              storageKey={`run-${run.id}`}
+              downloadFilename={`run-${run.id}.json`}
+              maxHeightClass="max-h-72"
+            />
 
             <div className="flex flex-wrap items-center gap-2">
               <CopyButton text={run.responseText ?? ""} />
-              {format === "JSON" && run.jsonParseStatus === "VALID" && (
-                <Button size="sm" variant="outline" onClick={() => download(`run-${run.id}.json`, output)}>
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Download JSON</span>
-                </Button>
-              )}
             </div>
           </div>
         )}
@@ -177,6 +184,11 @@ export default function RunCard({
             <dt className="text-[10.5px] uppercase tracking-[0.05em] text-[var(--text-muted)]">Latency</dt>
             <dd className="m-0 font-mono text-[12px] font-medium tabular-nums text-[var(--text)]">
               {run.latencyMs !== null ? `${fmtNum(run.latencyMs)} ms` : "–"}
+              {ttft !== null && (
+                <span className="ml-1.5 text-[11px] text-[var(--text-muted)]" title="Time to first token">
+                  · TTFT {fmtNum(ttft)} ms
+                </span>
+              )}
             </dd>
           </div>
           <div>

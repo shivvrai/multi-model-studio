@@ -50,9 +50,12 @@ public class ImprovementsService {
     private final ProviderGateway gateway;
     private final SettingsService settings;
     private final JsonValidationService json;
+    private final com.promptlab.usage.UsageService usage;
 
     public ImprovementsService(JdbcClient jdbc, PromptService prompts, ModelRegistryService models,
-                               ProviderGateway gateway, SettingsService settings, JsonValidationService json) {
+                               ProviderGateway gateway, SettingsService settings, JsonValidationService json,
+                               com.promptlab.usage.UsageService usage) {
+        this.usage = usage;
         this.jdbc = jdbc;
         this.prompts = prompts;
         this.models = models;
@@ -300,6 +303,9 @@ public class ImprovementsService {
             throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY, "SUGGEST_FIX_FAILED",
                     model.displayName() + " could not suggest a fix: " + e.getMessage());
         }
+
+        // a paid model call like any other: count it on Usage & Spend
+        usage.recordOther(u.id(), model.id(), "PROMPT_IMPROVEMENT", res.usage());
 
         if (res.demo()) {
             return demoSuggestion(sys, tpl, items, model, res);

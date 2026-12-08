@@ -27,7 +27,8 @@ public class ModelRegistryService {
             rs.getBigDecimal("cached_input_price_per_mtok"), (Integer) rs.getObject("long_context_threshold_tokens"),
             rs.getBigDecimal("long_input_price_per_mtok"), rs.getBigDecimal("long_output_price_per_mtok"),
             rs.getString("currency"), rs.getString("source_url"), rs.getObject("verified_on", LocalDate.class),
-            rs.getString("notes"), rs.getBoolean("active"), rs.getObject("created_at", OffsetDateTime.class));
+            rs.getString("notes"), rs.getBoolean("active"), rs.getObject("created_at", OffsetDateTime.class),
+            rs.getString("price_source"));
 
     static final RowMapper<ModelInfo> MODEL = (rs, i) -> new ModelInfo(rs.getLong("id"), rs.getString("provider_code"),
             rs.getString("model_identifier"), rs.getString("display_name"), rs.getBoolean("supports_native_json_schema"),
@@ -137,6 +138,15 @@ public class ModelRegistryService {
     /** Adds a new pricing version and makes it the active one. Old versions are kept for historical cost reproduction. */
     @Transactional
     public Pricing addPricing(long modelId, PricingCreate p) {
+        return addPricing(modelId, p, "ADMIN");
+    }
+
+    @Transactional
+    public Pricing addPricing(long modelId, PricingCreate p, String priceSource) {
+        String source = switch (priceSource == null ? "ADMIN" : priceSource.toUpperCase(Locale.ROOT)) {
+            case "CATALOG", "COMMUNITY", "ADMIN" -> priceSource.toUpperCase(Locale.ROOT);
+            default -> "ADMIN";
+        };
         jdbc.sql("SELECT id FROM models WHERE id = ? FOR UPDATE").param(modelId).query(Long.class).optional()
                 .orElseThrow(() -> ApiException.notFound("Model " + modelId));
         if (p.inputPricePerMtok() == null || p.outputPricePerMtok() == null
@@ -149,11 +159,11 @@ public class ModelRegistryService {
         jdbc.sql("UPDATE model_pricing SET active = FALSE WHERE model_id = ? AND active").param(modelId).update();
         jdbc.sql("""
                 INSERT INTO model_pricing (model_id, version, input_price_per_mtok, output_price_per_mtok, cached_input_price_per_mtok,
-                  long_context_threshold_tokens, long_input_price_per_mtok, long_output_price_per_mtok, source_url, verified_on, notes, active)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?, TRUE)""")
+                  long_context_threshold_tokens, long_input_price_per_mtok, long_output_price_per_mtok, source_url, verified_on, notes, active, price_source)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?, TRUE, ?)""")
                 .param(modelId).param(next).param(p.inputPricePerMtok()).param(p.outputPricePerMtok()).param(p.cachedInputPricePerMtok())
                 .param(p.longContextThresholdTokens()).param(p.longInputPricePerMtok()).param(p.longOutputPricePerMtok())
-                .param(p.sourceUrl()).param(p.verifiedOn()).param(p.notes()).update();
+                .param(p.sourceUrl()).param(p.verifiedOn()).param(p.notes()).param(source).update();
         return activePricing(modelId).orElseThrow();
     }
 

@@ -183,6 +183,8 @@ class CompareFeedbackAndModelsIT extends TestSupport {
         doGet("consumer", "/api/improvements", 403);
         doGet("analyst", "/api/improvements", 403);
         doPost("writer", "/api/improvements/suggest-fix", Map.of("modelId", m1, "feedbackIds", List.of(1)), 403);
+        // the refusal names the roles that can open Improvements, not "Admin" alone
+        assertThat(doGet("writer", "/api/improvements", 403).path("message").asText()).contains("Admin or Prompt Creator");
 
         // Creator lists all groups (newest first)
         JsonNode all = doGet("creator", "/api/improvements", 200);
@@ -215,6 +217,9 @@ class CompareFeedbackAndModelsIT extends TestSupport {
                 "feedbackIds", List.of(fb1Id)), 200);
         assertThat(suggestion.path("suggestedSystemInstructions").asText()).contains("Rs 5 crore turnover threshold");
         assertThat(doGet("creator", "/api/prompts/" + promptId, 200).path("currentVersion").path("versionNumber").asInt()).isEqualTo(1);
+        // the suggestion was a model call, so it is counted on Usage & Spend
+        JsonNode usageTotals = doGet("admin", "/api/analytics/usage", 200).path("totals");
+        assertThat(usageTotals.path("prompt_improvement_calls").asLong()).isEqualTo(1);
 
         // Saving the human-accepted fix as a NEW DRAFT version transitions status back to DRAFT & marks feedback addressed
         JsonNode improved = doPut("creator", "/api/prompts/" + promptId, Map.of(
@@ -252,5 +257,15 @@ class CompareFeedbackAndModelsIT extends TestSupport {
         JsonNode resolvedFb = doGet("creator", "/api/improvements/feedback?ids=" + unlinkedFbId, 200).get(0);
         assertThat(resolvedFb.path("addressed").asBoolean()).isTrue();
         assertThat(resolvedFb.path("addressedByPromptId").asLong()).isEqualTo(createdDraft.path("id").asLong());
+
+        // A metadata-only save (no content) that resolves feedback marks it against the live version
+        long m2FbId = doGet("creator", "/api/improvements?promptId=" + promptId + "&modelId=" + m2, 200)
+                .path("groups").get(0).path("items").get(0).path("id").asLong();
+        JsonNode renamed = doPut("creator", "/api/prompts/" + promptId, Map.of(
+                "description", "Reviewed against feedback", "addressedFeedbackIds", List.of(m2FbId)), 200);
+        assertThat(renamed.path("currentVersion").path("versionNumber").asInt()).isEqualTo(2);
+        JsonNode m2Fb = doGet("creator", "/api/improvements/feedback?ids=" + m2FbId, 200).get(0);
+        assertThat(m2Fb.path("addressed").asBoolean()).isTrue();
+        assertThat(m2Fb.path("addressedByVersionNumber").asInt()).isEqualTo(2);
     }
 }

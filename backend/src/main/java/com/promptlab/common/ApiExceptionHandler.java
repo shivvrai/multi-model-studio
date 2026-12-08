@@ -6,9 +6,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
@@ -26,6 +28,7 @@ public class ApiExceptionHandler {
 
     private ResponseEntity<ApiError> body(HttpStatus status, String code, String message, List<String> details, HttpServletRequest req) {
         return ResponseEntity.status(status)
+                .contentType(MediaType.APPLICATION_JSON)
                 .body(new ApiError(status.value(), code, message, details, req.getRequestURI(), Instant.now()));
     }
 
@@ -57,9 +60,10 @@ public class ApiExceptionHandler {
     @ExceptionHandler(AccessDeniedException.class)
     ResponseEntity<ApiError> denied(AccessDeniedException e, HttpServletRequest req) {
         String uri = req.getRequestURI() == null ? "" : req.getRequestURI();
-        String msg = uri.startsWith("/api/analytics")
-                ? "You don't have Admin or Analyst access. Ask an admin to grant permission in Team & Roles."
-                : "You don't have Admin access. Ask an admin to grant permission in Team & Roles.";
+        String roles = uri.startsWith("/api/analytics") ? "Admin or Analyst"
+                : uri.startsWith("/api/improvements") ? "Admin or Prompt Creator"
+                : "Admin";
+        String msg = "You don't have " + roles + " access. Ask an admin to grant permission in Team & Roles.";
         return body(HttpStatus.FORBIDDEN, "FORBIDDEN", msg, List.of(), req);
     }
 
@@ -71,6 +75,14 @@ public class ApiExceptionHandler {
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     ResponseEntity<ApiError> method(HttpRequestMethodNotSupportedException e, HttpServletRequest req) {
         return body(HttpStatus.METHOD_NOT_ALLOWED, "METHOD_NOT_ALLOWED", e.getMessage(), List.of(), req);
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
+    ResponseEntity<ApiError> notAcceptable(HttpMediaTypeNotAcceptableException e, HttpServletRequest req) {
+        // streaming endpoints only produce text/event-stream; a client that accepts only JSON gets a clear 406
+        return body(HttpStatus.NOT_ACCEPTABLE, "NOT_ACCEPTABLE",
+                "This endpoint cannot answer in a format the request accepts. Streaming endpoints need Accept: text/event-stream.",
+                List.of(), req);
     }
 
     @ExceptionHandler(NoResourceFoundException.class)

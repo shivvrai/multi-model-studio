@@ -3,6 +3,7 @@ package com.promptlab.providers;
 import com.anthropic.client.AnthropicClient;
 import com.anthropic.client.okhttp.AnthropicOkHttpClient;
 import com.anthropic.core.JsonValue;
+import com.anthropic.core.http.StreamResponse;
 import com.anthropic.errors.*;
 import com.anthropic.models.messages.*;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -136,6 +137,117 @@ public class AnthropicAdapter implements ModelAdapter {
             if (!moved.isEmpty()) meta.put("schemaKeywordsCheckedAfterCall", List.copyOf(moved));
         }
         return new ProviderResult(text, usage, mode, meta, false);
+    }
+
+    @Override
+    public ProviderResult stream(ProviderRequest r, StreamListener listener, CancellationHandle cancel) {
+        if (!props.hasAnthropicKey()) {
+            throw new ProviderException(ProviderException.Type.MISSING_CREDENTIALS,
+                    "ANTHROPIC_API_KEY is not set on the backend. Set it and restart, or switch to DEMO mode.");
+        }
+        String mode = structuredMode(r);
+        MessageCreateParams params = buildParams(r, mode);
+        long startNanos = System.nanoTime();
+        StringBuilder sb = new StringBuilder();
+        boolean gotFirstToken = false;
+        Integer ttftMs = null;
+        String responseId = null, returnedModel = null, stop = null;
+        long inputTokens = 0, outputTokens = 0, cacheRead = 0, cacheWrite = 0;
+
+        for (int attempt = 0; attempt <= maxRetries; attempt++) {
+            if (cancel != null && cancel.isCancelled()) {
+                throw new ProviderException(ProviderException.Type.TIMEOUT, "Anthropic call was cancelled");
+            }
+            try (StreamResponse<RawMessageStreamEvent> stream = client().messages().createStreaming(params)) {
+                if (cancel != null) cancel.register(stream);
+                for (RawMessageStreamEvent ev : stream) {
+                    if (cancel != null && cancel.isCancelled()) {
+                        throw new ProviderException(ProviderException.Type.TIMEOUT, "Anthropic call was cancelled");
+                    }
+                    if (ev.isMessageStart()) {
+                        Message msg = ev.asMessageStart().message();
+                        responseId = msg.id();
+                        returnedModel = msg.model().toString();
+                        Usage u = msg.usage();
+                        inputTokens = u.inputTokens();
+                        outputTokens = u.outputTokens();
+                        cacheRead = u.cacheReadInputTokens().orElse(0L);
+                        cacheWrite = u.cacheCreationInputTokens().orElse(0L);
+                    } else if (ev.isContentBlockDelta()) {
+                        RawContentBlockDelta delta = ev.asContentBlockDelta().delta();
+                        if (delta.isText()) {
+                            String piece = delta.asText().text();
+                            if (!piece.isEmpty()) {
+                                if (!gotFirstToken) {
+                                    gotFirstToken = true;
+                                    ttftMs = (int) ((System.nanoTime() - startNanos) / 1_000_000);
+                                    listener.onFirstToken(ttftMs);
+                                }
+                                sb.append(piece);
+                                listener.onDelta(piece);
+                            }
+                        }
+                    } else if (ev.isMessageDelta()) {
+                        RawMessageDeltaEvent md = ev.asMessageDelta();
+                        stop = md.delta().stopReason().map(Object::toString).orElse(stop);
+                        MessageDeltaUsage du = md.usage();
+                        outputTokens = du.outputTokens();
+                        if (du.inputTokens().isPresent()) inputTokens = du.inputTokens().get();
+                        if (du.cacheReadInputTokens().isPresent()) cacheRead = du.cacheReadInputTokens().get();
+                        if (du.cacheCreationInputTokens().isPresent()) cacheWrite = du.cacheCreationInputTokens().get();
+                    }
+                }
+                break;
+            } catch (ProviderException pe) {
+                throw pe;
+            } catch (UnauthorizedException | PermissionDeniedException e) {
+                throw new ProviderException(ProviderException.Type.AUTHENTICATION, "Anthropic: " + e.getMessage(), e.statusCode(), e);
+            } catch (RateLimitException e) {
+                if (!gotFirstToken && attempt < maxRetries && (cancel == null || !cancel.isCancelled())) {
+                    ProviderRetries.pause("Anthropic", attempt, retryAfter(e.headers()), baseDelayMs, maxRetryAfterMs, Clock.systemUTC(), sleeper);
+                    continue;
+                }
+                throw new ProviderException(ProviderException.Type.RATE_LIMIT, "Anthropic: " + e.getMessage(), 429, e);
+            } catch (BadRequestException | NotFoundException | UnprocessableEntityException e) {
+                throw new ProviderException(ProviderException.Type.INVALID_REQUEST, "Anthropic: " + e.getMessage(), e.statusCode(), e);
+            } catch (AnthropicServiceException e) {
+                if (!gotFirstToken && attempt < maxRetries && ProviderRetries.isRetryableStatus(e.statusCode())
+                        && (cancel == null || !cancel.isCancelled())) {
+                    ProviderRetries.pause("Anthropic", attempt, retryAfter(e.headers()), baseDelayMs, maxRetryAfterMs, Clock.systemUTC(), sleeper);
+                    continue;
+                }
+                ProviderException.Type type = e.statusCode() == 429 ? ProviderException.Type.RATE_LIMIT : ProviderException.Type.PROVIDER_ERROR;
+                throw new ProviderException(type, "Anthropic: " + e.getMessage(), e.statusCode(), e);
+            } catch (AnthropicIoException e) {
+                if (cancel != null && cancel.isCancelled()) {
+                    throw new ProviderException(ProviderException.Type.TIMEOUT, "Anthropic call was cancelled", null, e);
+                }
+                throw new ProviderException(ProviderException.Type.NETWORK, "Could not reach Anthropic: " + e.getMessage(), null, e);
+            } catch (RuntimeException e) {
+                if (cancel != null && cancel.isCancelled()) {
+                    throw new ProviderException(ProviderException.Type.TIMEOUT, "Anthropic call was cancelled", null, e);
+                }
+                throw new ProviderException(ProviderException.Type.PROVIDER_ERROR, "Anthropic stream failed: " + e.getMessage(), null, e);
+            }
+        }
+
+        if ("refusal".equals(stop)) {
+            throw new ProviderException(ProviderException.Type.REFUSAL, "Anthropic declined the request (stop_reason=refusal)", 200, null);
+        }
+        TokenUsage usage = new TokenUsage((int) (inputTokens + cacheRead + cacheWrite), (int) outputTokens, (int) cacheRead, 0, UsageSource.PROVIDER);
+        Map<String, Object> meta = new LinkedHashMap<>();
+        if (responseId != null) meta.put("responseId", responseId);
+        if (returnedModel != null) meta.put("returnedModel", returnedModel);
+        if (stop != null) meta.put("stopReason", stop);
+        if ("max_tokens".equals(stop)) meta.put("truncated", true);
+        if (cacheWrite > 0) meta.put("cacheCreationInputTokens", (int) cacheWrite);
+        if (ttftMs != null) meta.put("ttftMs", ttftMs);
+        if ("NATIVE_SCHEMA".equals(mode)) {
+            Set<String> moved = new TreeSet<>();
+            wireSchema(r.schema(), moved);
+            if (!moved.isEmpty()) meta.put("schemaKeywordsCheckedAfterCall", List.copyOf(moved));
+        }
+        return new ProviderResult(sb.toString(), usage, mode, meta, false);
     }
 
     MessageCreateParams buildParams(ProviderRequest r, String mode) {

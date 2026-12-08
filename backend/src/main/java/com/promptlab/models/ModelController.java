@@ -1,5 +1,6 @@
 package com.promptlab.models;
 
+import com.promptlab.auth.CurrentUser;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -14,10 +15,15 @@ import java.util.Map;
 public class ModelController {
     private final ModelRegistryService service;
     private final ModelDiscoveryService discovery;
+    private final PricingSource pricingSource;
+    private final ModelHealthService healthService;
 
-    public ModelController(ModelRegistryService service, ModelDiscoveryService discovery) {
+    public ModelController(ModelRegistryService service, ModelDiscoveryService discovery, PricingSource pricingSource,
+                           ModelHealthService healthService) {
         this.service = service;
         this.discovery = discovery;
+        this.pricingSource = pricingSource;
+        this.healthService = healthService;
     }
 
     /** Usable models only (enabled and offered by the current API keys) unless includeDisabled=true. */
@@ -66,5 +72,23 @@ public class ModelController {
     public List<Map<String, Object>> setProvider(@PathVariable String code, @RequestBody Map<String, Boolean> body) {
         service.setProviderEnabled(code, Boolean.TRUE.equals(body.get("enabled")));
         return service.providers();
+    }
+
+    @PostMapping("/pricing/litellm/preview")
+    @PreAuthorize("hasRole('ADMIN')")
+    public PricingSource.PreviewResult previewLiteLlm(@RequestBody(required = false) PricingSource.PreviewRequest r) {
+        return pricingSource.preview(r == null || !Boolean.FALSE.equals(r.refreshRemote()));
+    }
+
+    @PostMapping("/pricing/litellm/import")
+    @PreAuthorize("hasRole('ADMIN')")
+    public PricingSource.ImportResult importLiteLlm(@RequestBody(required = false) PricingSource.ImportRequest r) {
+        return pricingSource.applyImport(r);
+    }
+
+    @PostMapping("/models/health-check")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ModelHealthService.HealthCheckReport healthCheck(@RequestBody(required = false) ModelHealthService.HealthCheckRequest r) {
+        return healthService.check(CurrentUser.get(), r);
     }
 }

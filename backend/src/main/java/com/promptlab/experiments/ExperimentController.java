@@ -6,7 +6,9 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.time.LocalDate;
 
@@ -25,6 +27,12 @@ public class ExperimentController {
     public ExperimentService.ExperimentView create(@RequestBody ExperimentService.CreateRequest r,
                                                    @RequestParam(defaultValue = "false") boolean wait) {
         return service.create(CurrentUser.get(), r, wait);
+    }
+
+    @PostMapping(value = "/experiments/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @Operation(summary = "Run one resolved prompt against all selected models in parallel and stream SSE events per model")
+    public SseEmitter stream(@RequestBody ExperimentService.CreateRequest r) {
+        return service.streamExperiment(CurrentUser.get(), r);
     }
 
     @GetMapping("/experiments/{id}")
@@ -50,5 +58,11 @@ public class ExperimentController {
     @Operation(summary = "Retry one FAILED/TIMEOUT run without repeating successful runs")
     public ExperimentService.RunView retry(@PathVariable long runId, @RequestParam(defaultValue = "false") boolean wait) {
         return service.retry(CurrentUser.get(), runId, wait);
+    }
+
+    @PostMapping(value = "/runs/{runId}/retry/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @Operation(summary = "Retry one FAILED/TIMEOUT run and stream SSE tokens")
+    public SseEmitter retryStream(@PathVariable long runId) {
+        return service.retryStream(CurrentUser.get(), runId);
     }
 }

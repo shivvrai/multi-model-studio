@@ -210,6 +210,9 @@ public class PromptService {
             } else if (mustDraft && p.status() == Status.APPROVED) {
                 jdbc.sql("UPDATE prompts SET status = 'DRAFT' WHERE id = ?").param(id).update();
             }
+        } else if (hasFeedback && p.currentVersion() != null) {
+            // metadata-only save that resolves feedback: record it against the version that is live now
+            markFeedbackAddressed(u, id, p.currentVersion().id(), addressedFeedbackIds);
         }
         jdbc.sql("UPDATE prompts SET updated_at = now() WHERE id = ?").param(id).update();
         return get(u, id);

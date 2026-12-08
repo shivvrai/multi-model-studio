@@ -6,15 +6,18 @@ import com.promptlab.auth.AuthUser;
 import com.promptlab.auth.Role;
 import com.promptlab.common.ApiException;
 import com.promptlab.common.PageResponse;
+import com.promptlab.common.SseStreams;
 import com.promptlab.json.JsonValidationService;
 import com.promptlab.models.ModelInfo;
 import com.promptlab.models.ModelRegistryService;
 import com.promptlab.prompts.PromptService;
 import com.promptlab.prompts.PromptVariable;
+import com.promptlab.providers.ModelAdapter;
 import com.promptlab.usage.UsageService;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -22,6 +25,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Service
 public class ExperimentService {
@@ -71,6 +75,8 @@ public class ExperimentService {
 
     // ------------------------------------------------------------------ create & run
 
+    private record PreparedExperiment(long experimentId, List<Long> runIds) {}
+
     public ExperimentView create(AuthUser u, CreateRequest r, boolean wait) {
         return create(u, r, wait, null);
     }
@@ -81,6 +87,130 @@ public class ExperimentService {
     }
 
     private ExperimentView create(AuthUser u, CreateRequest r, boolean wait, Long evalRunId) {
+        PreparedExperiment created = createExperimentRecords(u, r, evalRunId);
+        List<CompletableFuture<Void>> futures = created.runIds().stream()
+                .map(id -> CompletableFuture.runAsync(() -> runner.execute(id, u.workspaceId()), executor)).toList();
+        if (wait) awaitAll(futures, u.workspaceId());
+        return get(u, created.experimentId());
+    }
+
+    /** Starts all selected models concurrently and streams SSE events per model until completion or client cancel. */
+    public SseEmitter streamExperiment(AuthUser u, CreateRequest r) {
+        PreparedExperiment created = createExperimentRecords(u, r, null);
+        ExperimentView initial = get(u, created.experimentId());
+        int timeoutSec = settings.getInt(u.workspaceId(), "execution.timeout_seconds", 60);
+        SseStreams.Session sse = new SseStreams.Session((timeoutSec + 30L) * 1000L);
+
+        executor.submit(() -> {
+            try {
+                Map<String, Object> initEv = new LinkedHashMap<>();
+                initEv.put("type", "init");
+                initEv.put("experiment", initial);
+                sse.send(initEv);
+
+                List<CompletableFuture<Void>> futures = created.runIds().stream()
+                        .map(runId -> CompletableFuture.runAsync(
+                                () -> streamSingleRun(runId, u.workspaceId(), sse), executor))
+                        .toList();
+                awaitAll(futures, u.workspaceId());
+
+                if (!sse.isClosed()) {
+                    Map<String, Object> doneAll = new LinkedHashMap<>();
+                    doneAll.put("type", "complete");
+                    doneAll.put("experimentId", created.experimentId());
+                    sse.send(doneAll);
+                }
+            } finally {
+                sse.complete();
+            }
+        });
+        return sse.emitter();
+    }
+
+    public SseEmitter retryStream(AuthUser u, long runId) {
+        long newId = createRetryRecord(u, runId);
+        int timeoutSec = settings.getInt(u.workspaceId(), "execution.timeout_seconds", 60);
+        SseStreams.Session sse = new SseStreams.Session((timeoutSec + 30L) * 1000L);
+
+        executor.submit(() -> {
+            try {
+                RunView started = toView(repo.run(newId).orElseThrow());
+                Map<String, Object> initEv = new LinkedHashMap<>();
+                initEv.put("type", "init");
+                initEv.put("run", started);
+                sse.send(initEv);
+
+                streamSingleRun(newId, u.workspaceId(), sse);
+
+                if (!sse.isClosed()) {
+                    Map<String, Object> doneAll = new LinkedHashMap<>();
+                    doneAll.put("type", "complete");
+                    doneAll.put("runId", newId);
+                    sse.send(doneAll);
+                }
+            } finally {
+                sse.complete();
+            }
+        });
+        return sse.emitter();
+    }
+
+    private void streamSingleRun(long runId, long workspaceId, SseStreams.Session sse) {
+        ExperimentRepository.RunRow run = repo.run(runId).orElseThrow();
+        long modelId = run.modelId();
+        AtomicReference<Integer> ttftRef = new AtomicReference<>();
+
+        ModelAdapter.StreamListener listener = new ModelAdapter.StreamListener() {
+            @Override
+            public void onFirstToken(int ttftMs) {
+                ttftRef.compareAndSet(null, ttftMs);
+            }
+
+            @Override
+            public void onDelta(String text) {
+                if (sse.isClosed() || text == null || text.isEmpty()) return;
+                Map<String, Object> ev = new LinkedHashMap<>();
+                ev.put("modelId", modelId);
+                ev.put("runId", runId);
+                ev.put("type", "delta");
+                ev.put("text", text);
+                if (ttftRef.get() != null) ev.put("ttftMs", ttftRef.get());
+                sse.send(ev);
+            }
+        };
+
+        runner.executeStreaming(runId, workspaceId, listener, sse.cancellation());
+        if (sse.isClosed()) return;
+
+        RunView finalRun = toView(repo.run(runId).orElseThrow());
+        Integer ttft = ttftRef.get();
+        if (ttft == null && finalRun.providerMetadata() != null && finalRun.providerMetadata().hasNonNull("ttftMs")) {
+            ttft = finalRun.providerMetadata().path("ttftMs").asInt();
+        }
+        Map<String, Object> ev = new LinkedHashMap<>();
+        ev.put("modelId", modelId);
+        ev.put("runId", runId);
+        if ("SUCCEEDED".equals(finalRun.status())) {
+            ev.put("type", "done");
+            ev.put("text", finalRun.responseText());
+            ev.put("usage", finalRun.usage());
+            ev.put("latencyMs", finalRun.latencyMs());
+            ev.put("cost", finalRun.cost());
+        } else {
+            ev.put("type", "error");
+            ev.put("text", finalRun.errorMessage());
+            ev.put("usage", finalRun.usage());
+            ev.put("latencyMs", finalRun.latencyMs());
+            ev.put("cost", finalRun.cost());
+            ev.put("errorType", finalRun.errorType());
+            ev.put("errorMessage", finalRun.errorMessage());
+        }
+        if (ttft != null) ev.put("ttftMs", ttft);
+        ev.put("run", finalRun);
+        sse.send(ev);
+    }
+
+    private PreparedExperiment createExperimentRecords(AuthUser u, CreateRequest r, Long evalRunId) {
         if (r == null) throw ApiException.badRequest("Request body is required");
         if (r.modelIds() != null && r.modelIds().stream().anyMatch(Objects::isNull))
             throw ApiException.badRequest("Model id must not be null");
@@ -160,21 +290,23 @@ public class ExperimentService {
         final Long fPromptId = promptId, fVersionId = versionId;
         final String fFormat = format, fTitle = title.length() > 200 ? title.substring(0, 200) : title;
         final JsonNode fSchema = schema;
-        record Created(long experimentId, List<Long> runIds) {}
-        Created created = tx.execute(s -> {
+        return tx.execute(s -> {
             long expId = repo.insertExperiment(u.id(), fPromptId, fVersionId, fTitle, resolved.system(), template, resolved.user(),
                     resolved.values(), fFormat, fSchema, mode, evalRunId);
             List<Long> runIds = new ArrayList<>();
             for (ModelInfo m : selected) runIds.add(repo.insertRun(expId, m.id(), m.providerCode(), m.modelIdentifier(), 1, null, demo));
-            return new Created(expId, runIds);
+            return new PreparedExperiment(expId, runIds);
         });
-        List<CompletableFuture<Void>> futures = created.runIds().stream()
-                .map(id -> CompletableFuture.runAsync(() -> runner.execute(id, u.workspaceId()), executor)).toList();
-        if (wait) awaitAll(futures, u.workspaceId());
-        return get(u, created.experimentId());
     }
 
     public RunView retry(AuthUser u, long runId, boolean wait) {
+        long newId = createRetryRecord(u, runId);
+        CompletableFuture<Void> f = CompletableFuture.runAsync(() -> runner.execute(newId, u.workspaceId()), executor);
+        if (wait) awaitAll(List.of(f), u.workspaceId());
+        return toView(repo.run(newId).orElseThrow());
+    }
+
+    private long createRetryRecord(AuthUser u, long runId) {
         ExperimentRepository.RunRow run = repo.run(runId).orElseThrow(() -> ApiException.notFound("Run"));
         ExperimentView exp = get(u, run.experimentId());
         if (exp.userId() != u.id() && !u.isAdmin()) throw ApiException.forbidden("Only the experiment owner can retry its runs");
@@ -183,13 +315,10 @@ public class ExperimentService {
             throw ApiException.conflict("Only FAILED or TIMEOUT runs can be retried (status is " + run.status() + ")");
         models.requireUsable(run.modelId()); // the key may no longer offer it, or an admin switched it off
         boolean demo = settings.executionMode(u.workspaceId()).equals("DEMO");
-        Long newId = tx.execute(s -> {
+        return Objects.requireNonNull(tx.execute(s -> {
             if (!repo.supersede(runId)) throw ApiException.conflict("This run was already retried; retry the latest attempt");
             return repo.insertRun(run.experimentId(), run.modelId(), run.providerCode(), run.modelIdentifier(), run.attempt() + 1, runId, demo);
-        });
-        CompletableFuture<Void> f = CompletableFuture.runAsync(() -> runner.execute(newId, u.workspaceId()), executor);
-        if (wait) awaitAll(List.of(f), u.workspaceId());
-        return toView(repo.run(newId).orElseThrow());
+        }));
     }
 
     private void awaitAll(List<CompletableFuture<Void>> futures, long workspaceId) {
@@ -259,6 +388,8 @@ public class ExperimentService {
                               String executionMode, String outputFormat, Object createdAt, long runCount, long succeeded,
                               long failed, long pending, long totalTokens, java.math.BigDecimal totalCost, List<String> models) {}
 
+    static final List<String> RUN_STATUSES = List.of("PENDING", "RUNNING", "SUCCEEDED", "FAILED", "TIMEOUT");
+
     public PageResponse<HistoryItem> history(AuthUser u, Long promptId, Long modelId, String status, String q, LocalDate from,
                                              LocalDate to, boolean mineOnly, Integer page, Integer size) {
         return history(u, promptId, modelId, status, q, from, to, mineOnly, false, page, size);
@@ -276,6 +407,10 @@ public class ExperimentService {
         if (promptId != null) { where.append(" AND e.prompt_id = :pid "); params.put("pid", promptId); }
         if (modelId != null) { where.append(" AND EXISTS (SELECT 1 FROM execution_runs r WHERE r.experiment_id = e.id AND r.model_id = :mid) "); params.put("mid", modelId); }
         if (status != null && !status.isBlank()) {
+            if (!RUN_STATUSES.contains(status.trim().toUpperCase())) {
+                throw ApiException.badRequest("Unknown status '" + status + "'. Use one of " + RUN_STATUSES);
+            }
+            status = status.trim();
             where.append(" AND EXISTS (SELECT 1 FROM execution_runs r WHERE r.experiment_id = e.id AND NOT r.superseded AND r.status = :st) ");
             params.put("st", status.toUpperCase());
         }
