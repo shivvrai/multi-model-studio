@@ -209,7 +209,7 @@ export default function Improvements() {
                     </div>
 
                     <Link
-                      to={`/compare/${item.sessionId}`}
+                      to={item.experimentId ? `/history/${item.experimentId}` : `/compare/${item.sessionId}`}
                       className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--accent)] hover:underline"
                     >
                       {item.sessionTitle}

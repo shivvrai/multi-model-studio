@@ -155,27 +155,29 @@ export default function ExperimentResults({
         </div>
       </div>
 
-      <div>
-        <Button size="sm" variant="ghost" onClick={() => setShowPrompt(!showPrompt)}>
-          {showPrompt ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-          <span>{showPrompt ? "Hide exact prompt sent" : "Inspect exact prompt sent"}</span>
-        </Button>
+      {exp.resolvedPrompt != null && (
+        <div>
+          <Button size="sm" variant="ghost" onClick={() => setShowPrompt(!showPrompt)}>
+            {showPrompt ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            <span>{showPrompt ? "Hide exact prompt sent" : "Inspect exact prompt sent"}</span>
+          </Button>
 
-        {showPrompt && (
-          <Card className="mt-2">
-            <CardContent className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <CodeViewer code={exp.systemSnapshot || "(none)"} language="markdown" title="System" />
-              <CodeViewer code={exp.resolvedPrompt} language="markdown" title="User (resolved)" />
-              {exp.outputFormat === "JSON" && exp.outputSchema && (
-                <CodeViewer code={JSON.stringify(exp.outputSchema, null, 2)} language="json" title="JSON Schema" />
-              )}
-              {Object.keys(exp.variableValues ?? {}).length > 0 && (
-                <CodeViewer code={JSON.stringify(exp.variableValues, null, 2)} language="json" title="Variables" />
-              )}
-            </CardContent>
-          </Card>
-        )}
-      </div>
+          {showPrompt && (
+            <Card className="mt-2">
+              <CardContent className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <CodeViewer code={exp.systemSnapshot || "(none)"} language="markdown" title="System" />
+                <CodeViewer code={exp.resolvedPrompt} language="markdown" title="User (resolved)" />
+                {exp.outputFormat === "JSON" && exp.outputSchema && (
+                  <CodeViewer code={JSON.stringify(exp.outputSchema, null, 2)} language="json" title="JSON Schema" />
+                )}
+                {Object.keys(exp.variableValues ?? {}).length > 0 && (
+                  <CodeViewer code={JSON.stringify(exp.variableValues, null, 2)} language="json" title="Variables" />
+                )}
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {visible.map((r) => (

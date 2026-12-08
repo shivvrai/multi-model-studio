@@ -14,6 +14,12 @@ public record AuthUser(long id, long workspaceId, String username, String displa
     public boolean has(Role role) { return roles.contains(role); }
     public boolean isAdmin() { return roles.contains(Role.ADMIN); }
 
+    /** Pure consumer: cannot view prompt templates, system instructions, or draft/internal history. */
+    public boolean isConsumerOnly() {
+        return roles.contains(Role.CONSUMER)
+                && !hasAny(Role.ADMIN, Role.PROMPT_CREATOR, Role.PROMPT_WRITER, Role.ANALYST);
+    }
+
     public boolean hasAny(Role... rs) {
         for (Role r : rs) if (roles.contains(r)) return true;
         return false;

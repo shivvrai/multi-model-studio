@@ -1,5 +1,6 @@
 package com.promptlab.experiments;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.promptlab.admin.SettingsService;
 import com.promptlab.common.ApiException;
 import com.promptlab.json.JsonValidationService;
@@ -75,8 +76,15 @@ public class ExperimentRunner {
             return;
         }
         int timeoutSec = settings.getInt(workspaceId, "execution.timeout_seconds", 60);
-        int maxOut = Math.min(model.maxOutputTokens(), settings.getInt(workspaceId, "execution.max_output_tokens", 4096));
-        int approxInputTokens = TokenUsage.estimateTokens(exp.systemSnapshot()) + TokenUsage.estimateTokens(exp.resolvedPrompt());
+        int workspaceMax = settings.getInt(workspaceId, "execution.max_output_tokens", 4096);
+        ResponseDetail detail = ResponseDetail.parse(exp.responseDetail());
+        String effectiveSystem = ResponseDetail.effectiveSystem(exp.systemSnapshot(), detail, exp.outputFormat());
+        boolean thinking = ResponseDetail.isThinkingModel(model, repo.hasReasoningHistory(workspaceId, model.id()));
+        int maxOut = ResponseDetail.computeMaxOutputTokens(detail, exp.outputFormat(), model.maxOutputTokens(),
+                workspaceMax, thinking, ResponseDetail.REASONING_ALLOWANCE_TOKENS);
+        List<ChatMessage> msgs = List.of(ChatMessage.user(exp.resolvedPrompt()));
+        JsonNode activeSchema = "JSON".equalsIgnoreCase(exp.outputFormat()) ? exp.outputSchema() : null;
+        int approxInputTokens = TokenUsage.estimateRequestTokens(model, effectiveSystem, msgs, exp.outputFormat(), activeSchema);
         String ctxError = TokenUsage.contextWindowError(model, approxInputTokens, maxOut);
         if (ctxError != null) {
             repo.markFailed(runId, "FAILED", "CONTEXT_WINDOW_EXCEEDED", ctxError, 0, Map.of());
@@ -89,9 +97,8 @@ public class ExperimentRunner {
             return;
         }
         repo.markRunning(runId);
-        ProviderRequest req = new ProviderRequest(model.providerCode(), model.modelIdentifier(), exp.systemSnapshot(),
-                List.of(ChatMessage.user(exp.resolvedPrompt())), exp.outputFormat(),
-                "JSON".equalsIgnoreCase(exp.outputFormat()) ? exp.outputSchema() : null, maxOut,
+        ProviderRequest req = new ProviderRequest(model.providerCode(), model.modelIdentifier(), effectiveSystem,
+                msgs, exp.outputFormat(), activeSchema, maxOut,
                 model.supportsNativeJsonSchema(), model.supportsJsonMode(), run.attempt(),
                 // playground runs compare models on the same footing: low effort keeps them fast and cheap
                 model.supportsEffort() ? "low" : null);

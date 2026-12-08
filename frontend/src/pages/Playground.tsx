@@ -4,6 +4,7 @@ import { CheckCircle2, Play, ShieldAlert, Square } from "lucide-react";
 import { get, post, streamSse } from "../api";
 import { useAuth } from "../auth";
 import CostEstimate from "../components/CostEstimate";
+import DetailModePicker from "../components/DetailModePicker";
 import ExperimentResults from "../components/ExperimentResults";
 import ModelPicker from "../components/ModelPicker";
 import SchemaFromExample from "../components/SchemaFromExample";
@@ -14,7 +15,7 @@ import { Label, Textarea } from "../components/ui/input";
 import { NativeSelect } from "../components/ui/select";
 import { Skeleton } from "../components/ui/skeleton";
 import { useToast } from "../components/ui/toast";
-import type { Experiment, Model, Page, Prompt, PromptVariable, Run } from "../types";
+import type { Experiment, Model, Page, Prompt, PromptVariable, ResponseDetail, Run } from "../types";
 import { ErrorBox, NoModels, useLoad } from "../ui";
 
 const VAR_RE = /\{\{\s*([A-Za-z_][A-Za-z0-9_]{0,63})\s*}}/g;
@@ -46,6 +47,7 @@ export default function Playground() {
   const [declared, setDeclared] = useState<PromptVariable[]>([]);
   const [values, setValues] = useState<Record<string, string>>({});
   const [format, setFormat] = useState<"TEXT" | "JSON">("TEXT");
+  const [detail, setDetail] = useState<ResponseDetail>("MEDIUM");
   const [schemaText, setSchemaText] = useState("");
   const [selected, setSelected] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
@@ -104,16 +106,21 @@ export default function Playground() {
     const schemaTokens = format === "JSON" && schemaText.trim() ? estTokens(schemaText) + 60 : 0;
     return (models.data ?? []).filter((m) => selected.includes(m.id)).map((m) => {
       const tokens = promptTokens + (m.supportsNativeJsonSchema ? 0 : schemaTokens);
+      const baseCap = Math.min(m.maxOutputTokens, settingsMaxOut);
+      const maxOut =
+        format === "JSON" || detail === "HIGH"
+          ? baseCap
+          : Math.min(baseCap, detail === "LOW" ? 600 : 1500);
       return {
       id: m.id,
       displayName: m.displayName,
       tokens,
-      maxOut: Math.min(m.maxOutputTokens, settingsMaxOut),
+      maxOut,
       contextWindowTokens: m.contextWindowTokens,
       cost: m.activePricing ? (tokens * m.activePricing.inputPricePerMtok) / 1e6 : null,
       };
     });
-  }, [system, template, values, varNames, declared, selected, models.data, settingsMaxOut, format, schemaText]);
+  }, [system, template, values, varNames, declared, selected, models.data, settingsMaxOut, format, schemaText, detail]);
   const overLimit = estimate.filter((e) => e.tokens + e.maxOut > e.contextWindowTokens);
 
   /** The request the Run button sends; null while it cannot be sent (no models, no template, schema not JSON yet). */
@@ -127,11 +134,17 @@ export default function Playground() {
         return null;
       }
     }
-    const body: Record<string, unknown> = { values, modelIds: selected, outputFormat: format, outputSchema: format === "JSON" ? schema : null };
+    const body: Record<string, unknown> = {
+      values,
+      modelIds: selected,
+      outputFormat: format,
+      outputSchema: format === "JSON" ? schema : null,
+      responseDetail: detail,
+    };
     if (prompt) body.promptId = prompt.id;
     else Object.assign(body, { systemInstructions: system, userTemplate: template, variables: declared });
     return body;
-  }, [selected, prompt, template, canAdhoc, format, schemaText, values, system, declared]);
+  }, [selected, prompt, template, canAdhoc, format, schemaText, values, system, declared, detail]);
 
   function cancelStream() {
     abortRef.current?.abort();
@@ -157,7 +170,13 @@ export default function Playground() {
           throw new Error("The JSON Schema is not valid JSON: " + (e as Error).message);
         }
       }
-      const body: Record<string, unknown> = { values, modelIds: selected, outputFormat: format, outputSchema: format === "JSON" ? schema : null };
+      const body: Record<string, unknown> = {
+        values,
+        modelIds: selected,
+        outputFormat: format,
+        outputSchema: format === "JSON" ? schema : null,
+        responseDetail: detail,
+      };
       if (prompt) body.promptId = prompt.id;
       else Object.assign(body, { systemInstructions: system, userTemplate: template, variables: declared });
 
@@ -448,6 +467,8 @@ export default function Playground() {
             {selected.length === 1 && (
               <div className="text-[12px] text-[var(--text-muted)]">Add another model to compare side by side.</div>
             )}
+
+            <DetailModePicker value={detail} onChange={setDetail} format={format} disabled={streaming} />
 
             <CostEstimate body={missing.length > 0 ? null : estimateBody} disabled={streaming} />
 

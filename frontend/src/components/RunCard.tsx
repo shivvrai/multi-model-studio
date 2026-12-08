@@ -118,6 +118,9 @@ export default function RunCard({
 
         {run.status === "SUCCEEDED" && (
           <div className="space-y-2.5">
+            {run.providerMetadata?.truncated === true && (
+              <Alert tone="warn">Answer cut short: try Detailed</Alert>
+            )}
             {format === "JSON" && (
               <>
                 <div className="flex flex-wrap items-center gap-2 text-[12px]">

@@ -24,9 +24,16 @@ public class PromptService {
                           List<PromptVariable> variables, String outputFormat, JsonNode outputSchema, String changeNote,
                           long createdBy, OffsetDateTime createdAt) {}
 
-    public record Prompt(long id, String name, String description, Status status, long ownerId, String ownerName,
+    public record Prompt(long id, String name, String description, String category, Status status, long ownerId, String ownerName,
                          Version currentVersion, boolean canEdit, boolean canExecute,
                          OffsetDateTime createdAt, OffsetDateTime updatedAt) {}
+
+    /**
+     * Consumer-safe prompt view: never includes system instructions, prompt templates, change notes, or author details.
+     */
+    public record ConsumerPrompt(long id, String name, String description, String category, Status status, int versionNumber,
+                                 List<PromptVariable> variables, String outputFormat, JsonNode outputSchema,
+                                 boolean canExecute, OffsetDateTime createdAt, OffsetDateTime updatedAt) {}
 
     public record Content(String systemInstructions, String userTemplate, List<PromptVariable> variables,
                           String outputFormat, JsonNode outputSchema) {}
@@ -87,14 +94,22 @@ public class PromptService {
     // ------------------------------------------------------------------ queries
 
     public PageResponse<Prompt> list(AuthUser u, String q, Status status, Integer page, Integer size) {
+        return list(u, q, status, null, page, size);
+    }
+
+    public PageResponse<Prompt> list(AuthUser u, String q, Status status, String category, Integer page, Integer size) {
         int p = PageResponse.clampPage(page), s = PageResponse.clampSize(size);
         StringBuilder where = new StringBuilder(" WHERE p.workspace_id = :ws ");
         Map<String, Object> params = new HashMap<>();
         params.put("ws", u.workspaceId());
         if (!canSeeDrafts(u)) where.append(" AND p.status = 'APPROVED' ");
         if (status != null) { where.append(" AND p.status = :status "); params.put("status", status.name()); }
+        if (category != null && !category.isBlank()) {
+            where.append(" AND lower(COALESCE(p.category, '')) = lower(:cat) ");
+            params.put("cat", category.trim());
+        }
         if (q != null && !q.isBlank()) {
-            where.append(" AND (p.name ILIKE :q OR p.description ILIKE :q) ");
+            where.append(" AND (p.name ILIKE :q OR p.description ILIKE :q OR COALESCE(p.category, '') ILIKE :q) ");
             params.put("q", "%" + q.trim().replace("%", "\\%").replace("_", "\\_") + "%");
         }
         long total = jdbc.sql("SELECT count(*) FROM prompts p" + where).params(params).query(Long.class).single();
@@ -103,24 +118,77 @@ public class PromptService {
         return PageResponse.of(ids.stream().map(id -> get(u, id)).toList(), p, s, total);
     }
 
+    public PageResponse<ConsumerPrompt> listConsumer(AuthUser u, String q, Status status, String category, Integer page, Integer size) {
+        if (status != null && status != Status.APPROVED) {
+            return PageResponse.of(List.of(), PageResponse.clampPage(page), PageResponse.clampSize(size), 0);
+        }
+        PageResponse<Prompt> res = list(u, q, Status.APPROVED, category, page, size);
+        return PageResponse.of(res.items().stream().map(PromptService::toConsumerPrompt).toList(),
+                res.page(), res.size(), res.total());
+    }
+
+    public List<ConsumerPrompt> listApprovedForAsk(AuthUser u, String q, String category) {
+        if (!u.hasAny(Role.CONSUMER, Role.ADMIN, Role.PROMPT_CREATOR)) {
+            throw ApiException.forbidden("You don't have permission to use Ask (requires Consumer, Prompt Creator, or Admin). Ask an admin to grant permission in Team & Roles.");
+        }
+        StringBuilder where = new StringBuilder(" WHERE p.workspace_id = :ws AND p.status = 'APPROVED' ");
+        Map<String, Object> params = new HashMap<>();
+        params.put("ws", u.workspaceId());
+        if (category != null && !category.isBlank()) {
+            where.append(" AND lower(COALESCE(p.category, '')) = lower(:cat) ");
+            params.put("cat", category.trim());
+        }
+        if (q != null && !q.isBlank()) {
+            where.append(" AND (p.name ILIKE :q OR p.description ILIKE :q OR COALESCE(p.category, '') ILIKE :q) ");
+            params.put("q", "%" + q.trim().replace("%", "\\%").replace("_", "\\_") + "%");
+        }
+        List<Long> ids = jdbc.sql("SELECT p.id FROM prompts p" + where + " ORDER BY COALESCE(p.category, 'zzz'), p.name ASC")
+                .params(params).query(Long.class).list();
+        return ids.stream().map(id -> toConsumerPrompt(get(u, id))).toList();
+    }
+
+    public ConsumerPrompt getConsumer(AuthUser u, long id) {
+        return toConsumerPrompt(get(u, id));
+    }
+
+    public static ConsumerPrompt toConsumerPrompt(Prompt p) {
+        Version v = p.currentVersion();
+        return new ConsumerPrompt(
+                p.id(),
+                p.name(),
+                p.description(),
+                p.category(),
+                p.status(),
+                v == null ? 0 : v.versionNumber(),
+                v == null ? List.of() : v.variables(),
+                v == null ? "TEXT" : v.outputFormat(),
+                v == null ? null : v.outputSchema(),
+                p.canExecute(),
+                p.createdAt(),
+                p.updatedAt());
+    }
+
     public Prompt get(AuthUser u, long id) {
-        record Row(long id, String name, String description, String status, long ownerId, String ownerName, Long versionId,
+        record Row(long id, String name, String description, String category, String status, long ownerId, String ownerName, Long versionId,
                    OffsetDateTime createdAt, OffsetDateTime updatedAt) {}
         Row r = jdbc.sql("""
-                SELECT p.id, p.name, p.description, p.status, p.owner_id, u.display_name, p.current_version_id, p.created_at, p.updated_at
+                SELECT p.id, p.name, p.description, p.category, p.status, p.owner_id, u.display_name, p.current_version_id, p.created_at, p.updated_at
                 FROM prompts p JOIN users u ON u.id = p.owner_id WHERE p.id = ? AND p.workspace_id = ?""")
                 .param(id).param(u.workspaceId())
-                .query((rs, i) -> new Row(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getLong(5),
-                        rs.getString(6), (Long) rs.getObject(7), rs.getObject(8, OffsetDateTime.class), rs.getObject(9, OffsetDateTime.class)))
+                .query((rs, i) -> new Row(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getLong(6),
+                        rs.getString(7), (Long) rs.getObject(8), rs.getObject(9, OffsetDateTime.class), rs.getObject(10, OffsetDateTime.class)))
                 .optional().orElseThrow(() -> ApiException.notFound("Prompt"));
         Status st = Status.valueOf(r.status());
         if (st != Status.APPROVED && !canSeeDrafts(u)) throw ApiException.notFound("Prompt");
         Version v = r.versionId() == null ? null : version(r.versionId());
-        return new Prompt(r.id(), r.name(), r.description(), st, r.ownerId(), r.ownerName(), v,
+        return new Prompt(r.id(), r.name(), r.description(), r.category(), st, r.ownerId(), r.ownerName(), v,
                 canEdit(u, st, r.ownerId()), canExecute(u, st, r.ownerId()), r.createdAt(), r.updatedAt());
     }
 
     public List<Version> versions(AuthUser u, long promptId) {
+        if (u.isConsumerOnly()) {
+            throw ApiException.forbidden("Consumers cannot view prompt internals or version history");
+        }
         get(u, promptId);
         return jdbc.sql("SELECT * FROM prompt_versions WHERE prompt_id = ? ORDER BY version_number DESC").param(promptId).query(VERSION).list();
     }
@@ -131,7 +199,10 @@ public class PromptService {
     }
 
     public Version versionOf(AuthUser u, long promptId, int number) {
-        get(u, promptId);
+        Prompt p = get(u, promptId);
+        if (u.isConsumerOnly() && p.currentVersion() != null && p.currentVersion().versionNumber() != number) {
+            throw ApiException.forbidden("Consumers cannot view older prompt versions");
+        }
         return jdbc.sql("SELECT * FROM prompt_versions WHERE prompt_id = ? AND version_number = ?").param(promptId).param(number)
                 .query(VERSION).optional().orElseThrow(() -> ApiException.notFound("Prompt version " + number));
     }
@@ -146,6 +217,12 @@ public class PromptService {
     @Transactional
     public Prompt create(AuthUser u, String name, String description, Content content, String changeNote,
                          List<Long> addressedFeedbackIds) {
+        return create(u, name, description, null, content, changeNote, addressedFeedbackIds);
+    }
+
+    @Transactional
+    public Prompt create(AuthUser u, String name, String description, String category, Content content, String changeNote,
+                         List<Long> addressedFeedbackIds) {
         if (!canCreate(u)) {
             throw ApiException.forbidden("You don't have Prompt Creator access (requires Admin or Prompt Creator). Ask an admin to grant permission in Team & Roles.");
         }
@@ -153,8 +230,9 @@ public class PromptService {
         boolean dup = jdbc.sql("SELECT count(*) FROM prompts WHERE workspace_id = ? AND lower(name) = lower(?)")
                 .param(u.workspaceId()).param(name.trim()).query(Long.class).single() > 0;
         if (dup) throw ApiException.conflict("A prompt with this name already exists");
-        long id = jdbc.sql("INSERT INTO prompts (workspace_id, owner_id, name, description) VALUES (?,?,?,?) RETURNING id")
-                .param(u.workspaceId()).param(u.id()).param(name.trim()).param(description).query(Long.class).single();
+        long id = jdbc.sql("INSERT INTO prompts (workspace_id, owner_id, name, description, category) VALUES (?,?,?,?,?) RETURNING id")
+                .param(u.workspaceId()).param(u.id()).param(name.trim()).param(description).param(cleanCategory(category))
+                .query(Long.class).single();
         long vid = insertVersion(id, 1, c, changeNote == null ? "Initial version" : changeNote, u.id());
         jdbc.sql("UPDATE prompts SET current_version_id = ? WHERE id = ?").param(vid).param(id).update();
         markFeedbackAddressed(u, id, vid, addressedFeedbackIds);
@@ -166,11 +244,17 @@ public class PromptService {
      */
     @Transactional
     public Prompt update(AuthUser u, long id, String name, String description, Content content, String changeNote) {
-        return update(u, id, name, description, content, changeNote, false, null);
+        return update(u, id, name, description, null, content, changeNote, false, null);
     }
 
     @Transactional
     public Prompt update(AuthUser u, long id, String name, String description, Content content, String changeNote,
+                         boolean forceDraft, List<Long> addressedFeedbackIds) {
+        return update(u, id, name, description, null, content, changeNote, forceDraft, addressedFeedbackIds);
+    }
+
+    @Transactional
+    public Prompt update(AuthUser u, long id, String name, String description, String category, Content content, String changeNote,
                          boolean forceDraft, List<Long> addressedFeedbackIds) {
         Prompt p = get(u, id);
         if (!p.canEdit()) {
@@ -190,6 +274,7 @@ public class PromptService {
             jdbc.sql("UPDATE prompts SET name = ? WHERE id = ?").param(name.trim()).param(id).update();
         }
         if (description != null) jdbc.sql("UPDATE prompts SET description = ? WHERE id = ?").param(description).param(id).update();
+        if (category != null) jdbc.sql("UPDATE prompts SET category = ? WHERE id = ?").param(cleanCategory(category)).param(id).update();
         boolean hasFeedback = addressedFeedbackIds != null && !addressedFeedbackIds.isEmpty();
         boolean mustDraft = forceDraft || hasFeedback;
         if (mustDraft && !canCreate(u)) {
@@ -270,7 +355,7 @@ public class PromptService {
 
     // ------------------------------------------------------------------ resolution
 
-    /** Applies defaults, checks required variables and renders system + user templates. */
+    /** Applies defaults, checks required variables and declared field types, and renders system + user templates. */
     public ResolvedPrompt resolve(String system, String template, List<PromptVariable> declared, Map<String, String> rawValues) {
         Map<String, String> values = new LinkedHashMap<>();
         if (rawValues != null) {
@@ -280,8 +365,9 @@ public class PromptService {
                 values.put(k, v);
             });
         }
+        List<PromptVariable> decl = declared == null ? List.of() : declared;
         Set<String> optional = new HashSet<>();
-        for (PromptVariable v : declared == null ? List.<PromptVariable>of() : declared) {
+        for (PromptVariable v : decl) {
             if ((values.get(v.name()) == null || values.get(v.name()).isBlank()) && v.defaultValue() != null && !v.defaultValue().isBlank())
                 values.put(v.name(), v.defaultValue());
             if (!v.required()) optional.add(v.name());
@@ -290,12 +376,26 @@ public class PromptService {
         TemplateEngine.Resolution usr = TemplateEngine.render(template, values, optional);
         LinkedHashSet<String> missing = new LinkedHashSet<>(sys.missing());
         missing.addAll(usr.missing());
+        for (PromptVariable v : decl) {
+            if (v.required()) {
+                String cur = values.get(v.name());
+                if (cur == null || cur.isBlank()) missing.add(v.name());
+            }
+        }
         if (!missing.isEmpty()) {
             throw ApiException.badRequest("MISSING_VARIABLES", "Missing values for required variables: " + String.join(", ", missing),
                     missing.stream().map(m -> "{{" + m + "}} has no value").toList());
         }
+        List<String> typeErrors = validateVariableTypes(decl, values);
+        if (!typeErrors.isEmpty()) {
+            throw ApiException.badRequest("INVALID_VARIABLE_VALUES", String.join("; ", typeErrors), typeErrors);
+        }
         Map<String, String> used = new LinkedHashMap<>();
         for (String n : TemplateEngine.variablesIn(system, template)) used.put(n, values.getOrDefault(n, ""));
+        for (PromptVariable v : decl) {
+            String cur = values.get(v.name());
+            if (cur != null && !cur.isBlank()) used.putIfAbsent(v.name(), cur);
+        }
         return new ResolvedPrompt(sys.text(), usr.text(), used);
     }
 
@@ -315,12 +415,83 @@ public class PromptService {
             if (v.name() == null || !v.name().matches("^[A-Za-z_][A-Za-z0-9_]{0,63}$"))
                 throw ApiException.badRequest("Invalid variable name: " + v.name());
             if (vars.containsKey(v.name())) throw ApiException.badRequest("Duplicate variable: " + v.name());
-            vars.put(v.name(), v);
+            vars.put(v.name(), normalizeVariable(v));
         }
         for (String n : TemplateEngine.variablesIn(c.systemInstructions(), c.userTemplate()))
             vars.putIfAbsent(n, new PromptVariable(n, null, true, null));
         return new Content(c.systemInstructions() == null ? "" : c.systemInstructions(), c.userTemplate(),
                 new ArrayList<>(vars.values()), fmt, schema);
+    }
+
+    private static PromptVariable normalizeVariable(PromptVariable v) {
+        String rawType = v.type() == null || v.type().isBlank() ? null : v.type().trim().toUpperCase(Locale.ROOT);
+        if (rawType != null && !PromptVariable.VALID_TYPES.contains(rawType)) {
+            throw ApiException.badRequest("Invalid variable type '" + v.type() + "' for '" + v.name()
+                    + "'. Use one of " + PromptVariable.VALID_TYPES);
+        }
+        List<String> cleanOpts = null;
+        if ("SELECT".equals(rawType)) {
+            cleanOpts = v.options() == null ? List.of() : v.options().stream()
+                    .filter(Objects::nonNull)
+                    .map(String::trim)
+                    .filter(s -> !s.isEmpty())
+                    .distinct()
+                    .toList();
+            if (cleanOpts.isEmpty()) {
+                throw ApiException.badRequest("Dropdown variable '" + v.name() + "' must define at least one option");
+            }
+        }
+        String label = v.label() == null || v.label().isBlank() ? null : v.label().trim();
+        if (label != null && label.length() > 120) label = label.substring(0, 120);
+        String desc = v.description() == null || v.description().isBlank() ? null : v.description().trim();
+        return new PromptVariable(v.name(), desc, v.required(), v.defaultValue(), label, rawType, cleanOpts);
+    }
+
+    private static List<String> validateVariableTypes(List<PromptVariable> declared, Map<String, String> values) {
+        List<String> errors = new ArrayList<>();
+        for (PromptVariable v : declared) {
+            String raw = values.get(v.name());
+            if (raw == null || raw.isBlank()) continue;
+            String val = raw.trim();
+            String label = v.effectiveLabel();
+            switch (v.effectiveType()) {
+                case "NUMBER" -> {
+                    try {
+                        new java.math.BigDecimal(val);
+                    } catch (NumberFormatException ex) {
+                        errors.add(label + " must be a valid number");
+                    }
+                }
+                case "SELECT" -> {
+                    List<String> opts = v.options();
+                    if (opts != null && !opts.isEmpty() && !opts.contains(raw) && !opts.contains(val)) {
+                        errors.add(label + " must be one of: " + String.join(", ", opts));
+                    }
+                }
+                case "DATE" -> {
+                    try {
+                        java.time.LocalDate.parse(val);
+                    } catch (java.time.format.DateTimeParseException ex) {
+                        errors.add(label + " must be a valid date (YYYY-MM-DD)");
+                    }
+                }
+                case "BOOLEAN" -> {
+                    String lower = val.toLowerCase(Locale.ROOT);
+                    if (!Set.of("true", "false", "yes", "no").contains(lower)) {
+                        errors.add(label + " must be Yes or No");
+                    }
+                }
+                default -> { /* TEXT and LONG_TEXT accept any string within MAX_VALUE_CHARS */ }
+            }
+        }
+        return errors;
+    }
+
+    private static String cleanCategory(String category) {
+        if (category == null) return null;
+        String t = category.trim();
+        if (t.isEmpty()) return null;
+        return t.length() > 80 ? t.substring(0, 80) : t;
     }
 
     private boolean contentChanged(Version cur, Content c) {

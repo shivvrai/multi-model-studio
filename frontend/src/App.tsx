@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import {
   Activity,
   BarChart3,
@@ -17,17 +17,16 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Settings as SettingsIcon,
-  ShieldAlert,
+  Sparkles,
   Sun,
   Users,
   Wrench,
 } from "lucide-react";
 import { useAuth } from "./auth";
 import { useTheme } from "./lib/theme";
-import { cn, formatRoleList, roleLabel } from "./lib/utils";
+import { cn } from "./lib/utils";
 import { Badge } from "./components/ui/badge";
-import { Button, buttonVariants } from "./components/ui/button";
-import { Card, CardContent } from "./components/ui/card";
+import { Button } from "./components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./components/ui/dialog";
 import {
   DropdownMenu,
@@ -44,6 +43,7 @@ import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import type { Role } from "./types";
 
+const Ask = lazy(() => import("./pages/Ask"));
 const Playground = lazy(() => import("./pages/Playground"));
 const Prompts = lazy(() => import("./pages/Prompts"));
 const SharedContext = lazy(() => import("./pages/SharedContext"));
@@ -57,49 +57,18 @@ const CompareChat = lazy(() => import("./pages/CompareChat"));
 const Improvements = lazy(() => import("./pages/Improvements"));
 
 /** UI convenience only: the backend enforces the same roles and returns 403 regardless. */
-function Guard({ roles, children }: { roles: Role[]; children: ReactNode }) {
-  const { me, has } = useAuth();
+function Guard({ roles, fallback = "/", children }: { roles: Role[]; fallback?: string; children: ReactNode }) {
+  const { has } = useAuth();
   if (has(...roles)) return <>{children}</>;
-  return (
-    <Card className="mx-auto my-8 max-w-lg">
-      <CardContent className="space-y-4 pt-6">
-        <div className="flex items-start gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border border-[var(--warning-border)] bg-[var(--warning-soft)] text-[var(--warning)]">
-            <ShieldAlert className="h-4 w-4" />
-          </div>
-          <div className="min-w-0 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge tone="warning">Access restricted</Badge>
-              {me && me.roles.length > 0 && (
-                <span className="text-[11.5px] text-[var(--text-muted)]">
-                  Your role{me.roles.length === 1 ? "" : "s"}:{" "}
-                  <span className="font-medium text-[var(--text)]">{me.roles.map(roleLabel).join(", ")}</span>
-                </span>
-              )}
-            </div>
-            <h3 className="font-serif text-[18px] font-semibold tracking-tight text-[var(--text)]">
-              You don&apos;t have {formatRoleList(roles)} access
-            </h3>
-            <p className="text-[13px] leading-relaxed text-[var(--text-muted)]">
-              This page requires <span className="font-medium text-[var(--text)]">{formatRoleList(roles)}</span>{" "}
-              permission. Ask a workspace admin to grant it in <span className="font-medium text-[var(--text)]">Team &amp; Roles</span>, then refresh this page.
-            </p>
-          </div>
-        </div>
-        <div className="flex justify-end border-t border-[var(--border)] pt-3">
-          <Link to="/" className={buttonVariants({ variant: "outline", size: "sm" })}>
-            Back to Dashboard
-          </Link>
-        </div>
-      </CardContent>
-    </Card>
-  );
+  return <Navigate to={fallback} replace />;
 }
 
 const EVAL_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER", "ANALYST"];
 const COMPARE_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER"];
 const IMPROVEMENTS_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR"];
-const RUN_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER", "CONSUMER"];
+const PLAYGROUND_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER"];
+const ASK_ROLES: Role[] = ["CONSUMER", "ADMIN", "PROMPT_CREATOR"];
+const NON_CONSUMER_ONLY: Role[] = ["ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER", "ANALYST"];
 
 interface NavItem {
   to: string;
@@ -111,11 +80,12 @@ interface NavItem {
 }
 
 const NAV: NavItem[] = [
-  { to: "/", label: "Dashboard", group: "Build", icon: LayoutDashboard, end: true },
-  { to: "/playground", label: "Playground", group: "Build", icon: FlaskConical, roles: RUN_ROLES },
+  { to: "/", label: "Dashboard", group: "Build", icon: LayoutDashboard, roles: NON_CONSUMER_ONLY, end: true },
+  { to: "/ask", label: "Ask", group: "Build", icon: Sparkles, roles: ASK_ROLES },
+  { to: "/playground", label: "Playground", group: "Build", icon: FlaskConical, roles: PLAYGROUND_ROLES },
   { to: "/compare", label: "Compare Chat", group: "Build", icon: Columns3, roles: COMPARE_ROLES },
   { to: "/improvements", label: "Improvements", group: "Build", icon: Wrench, roles: IMPROVEMENTS_ROLES },
-  { to: "/prompts", label: "Prompt Library", group: "Build", icon: BookOpen },
+  { to: "/prompts", label: "Prompt Library", group: "Build", icon: BookOpen, roles: NON_CONSUMER_ONLY },
   { to: "/evals", label: "LLM Evals", group: "Build", icon: CheckCircle2, roles: EVAL_ROLES },
   { to: "/context", label: "Shared Context", group: "Build", icon: MessageSquare },
   { to: "/history", label: "Execution History", group: "Observe", icon: HistoryIcon },
@@ -129,6 +99,7 @@ const GROUPS: NavItem["group"][] = ["Build", "Observe", "Workspace"];
 
 function routeTitle(pathname: string): string {
   if (pathname === "/") return "Dashboard";
+  if (pathname.startsWith("/ask")) return "Ask";
   if (pathname.startsWith("/playground")) return "Playground";
   if (pathname.startsWith("/compare")) return "Compare Chat";
   if (pathname.startsWith("/improvements")) return "Improvements";
@@ -184,6 +155,8 @@ export default function App() {
   if (loading) return <div className="flex min-h-screen items-center justify-center"><Spinner /></div>;
   if (!me) return <Login />;
 
+  const consumerOnly = me.roles.includes("CONSUMER") && !has("ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER", "ANALYST");
+  const homePath = visibleNav[0]?.to ?? (consumerOnly ? "/ask" : "/");
   const pageTitle = routeTitle(location.pathname);
 
   return (
@@ -334,7 +307,7 @@ export default function App() {
                     <SettingsIcon className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                     Settings
                   </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={logout} className="text-[var(--error)]">
+                  <DropdownMenuItem onSelect={() => { logout(); nav("/", { replace: true }); }} className="text-[var(--error)]">
                     <LogOut className="h-3.5 w-3.5" />
                     Sign out
                   </DropdownMenuItem>
@@ -348,25 +321,37 @@ export default function App() {
             <ModeBanner mode={me.executionMode} />
             <Suspense fallback={<div className="py-12"><Spinner /></div>}>
               <Routes>
-                <Route path="/" element={<Dashboard />} />
-                <Route path="/playground" element={<Guard roles={RUN_ROLES}><Playground /></Guard>} />
-                <Route path="/compare" element={<Guard roles={COMPARE_ROLES}><CompareChat /></Guard>} />
-                <Route path="/compare/:sessionId" element={<Guard roles={COMPARE_ROLES}><CompareChat /></Guard>} />
-                <Route path="/improvements" element={<Guard roles={IMPROVEMENTS_ROLES}><Improvements /></Guard>} />
+                <Route path="/" element={consumerOnly ? <Navigate to="/ask" replace /> : <Dashboard />} />
+                <Route path="/ask" element={<Guard roles={ASK_ROLES} fallback={homePath}><Ask /></Guard>} />
+                <Route
+                  path="/playground"
+                  element={
+                    consumerOnly ? (
+                      <Navigate to="/ask" replace />
+                    ) : (
+                      <Guard roles={PLAYGROUND_ROLES} fallback={homePath}>
+                        <Playground />
+                      </Guard>
+                    )
+                  }
+                />
+                <Route path="/compare" element={<Guard roles={COMPARE_ROLES} fallback={homePath}><CompareChat /></Guard>} />
+                <Route path="/compare/:sessionId" element={<Guard roles={COMPARE_ROLES} fallback={homePath}><CompareChat /></Guard>} />
+                <Route path="/improvements" element={<Guard roles={IMPROVEMENTS_ROLES} fallback={homePath}><Improvements /></Guard>} />
                 <Route path="/prompts" element={<Prompts />} />
                 <Route path="/prompts/:id" element={<Prompts />} />
-                <Route path="/evals" element={<Guard roles={EVAL_ROLES}><Evals /></Guard>} />
-                <Route path="/evals/runs/:runId" element={<Guard roles={EVAL_ROLES}><Evals /></Guard>} />
-                <Route path="/evals/:suiteId" element={<Guard roles={EVAL_ROLES}><Evals /></Guard>} />
+                <Route path="/evals" element={<Guard roles={EVAL_ROLES} fallback={homePath}><Evals /></Guard>} />
+                <Route path="/evals/runs/:runId" element={<Guard roles={EVAL_ROLES} fallback={homePath}><Evals /></Guard>} />
+                <Route path="/evals/:suiteId" element={<Guard roles={EVAL_ROLES} fallback={homePath}><Evals /></Guard>} />
                 <Route path="/context" element={<SharedContext />} />
                 <Route path="/context/:threadId" element={<SharedContext />} />
                 <Route path="/history" element={<History />} />
                 <Route path="/history/:id" element={<History />} />
-                <Route path="/usage" element={<Guard roles={["ADMIN", "ANALYST"]}><Usage /></Guard>} />
+                <Route path="/usage" element={<Guard roles={["ADMIN", "ANALYST"]} fallback={homePath}><Usage /></Guard>} />
                 <Route path="/models" element={<Models />} />
-                <Route path="/team" element={<Guard roles={["ADMIN"]}><Team /></Guard>} />
+                <Route path="/team" element={<Guard roles={["ADMIN"]} fallback={homePath}><Team /></Guard>} />
                 <Route path="/settings" element={<Settings />} />
-                <Route path="*" element={<Navigate to="/" />} />
+                <Route path="*" element={<Navigate to={homePath} replace />} />
               </Routes>
             </Suspense>
           </main>

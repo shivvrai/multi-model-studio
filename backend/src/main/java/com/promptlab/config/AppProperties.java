@@ -1,6 +1,7 @@
 package com.promptlab.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 import java.util.Arrays;
 import java.util.List;
@@ -25,9 +26,27 @@ public record AppProperties(
         boolean modelSyncOnStartup,
         boolean seedDemoUsers,
         String demoPassword,
-        String corsOrigins) {
+        String corsOrigins,
+        boolean exactTokenCount) {
+
+    public AppProperties(
+            String mode,
+            String openaiApiKey,
+            String anthropicApiKey,
+            String openaiBaseUrl,
+            String anthropicBaseUrl,
+            String openaiModels,
+            String anthropicModels,
+            boolean modelSyncOnStartup,
+            boolean seedDemoUsers,
+            String demoPassword,
+            String corsOrigins) {
+        this(mode, openaiApiKey, anthropicApiKey, openaiBaseUrl, anthropicBaseUrl, openaiModels, anthropicModels,
+                modelSyncOnStartup, seedDemoUsers, demoPassword, corsOrigins, false);
+    }
 
     /** .env files are often written with quotes or trailing spaces; neither belongs in a key or URL. */
+    @ConstructorBinding
     public AppProperties {
         mode = clean(mode);
         openaiApiKey = clean(openaiApiKey);
@@ -74,6 +93,6 @@ public record AppProperties(
 
     /** Test helper / compact form used by unit tests that only care about keys and the OpenAI base URL. */
     public static AppProperties of(String mode, String openaiKey, String anthropicKey, String openaiBaseUrl) {
-        return new AppProperties(mode, openaiKey, anthropicKey, openaiBaseUrl, null, null, null, false, false, "x", "");
+        return new AppProperties(mode, openaiKey, anthropicKey, openaiBaseUrl, null, null, null, false, false, "x", "", false);
     }
 }

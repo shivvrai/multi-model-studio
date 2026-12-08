@@ -50,6 +50,7 @@ promptlab:
   seed-demo-users: ${PROMPTLAB_SEED_DEMO_USERS:true}
   demo-password: ${PROMPTLAB_DEMO_PASSWORD:demo1234}
   cors-origins: ${PROMPTLAB_CORS_ORIGINS:http://localhost:5173}
+  exact-token-count: ${PROMPTLAB_EXACT_TOKEN_COUNT:false}
 
 logging:
   level:

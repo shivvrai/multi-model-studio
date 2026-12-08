@@ -1,13 +1,16 @@
 {
   "name": "Customer value classification",
   "description": "The brief's example: classify a FICTIONAL bank customer and return customer_name, category and confidence as JSON.",
+  "category": "Banking",
   "status": "APPROVED",
   "systemInstructions": "You classify customers of a fictional retail bank into value segments. Base the decision only on the profile you are given. Respond with JSON only.",
   "userTemplate": "Classify the customer below as \"High Value\", \"Medium Value\" or \"Low Value\". Give your confidence between 0 and 1 and up to three short reasons.\n\n---\n{{document_text}}\n---",
   "variables": [
     {
       "name": "document_text",
-      "description": "Synthetic customer profile",
+      "label": "Customer profile",
+      "type": "LONG_TEXT",
+      "description": "Synthetic customer profile with balances, products held, and payment notes",
       "required": true,
       "defaultValue": "SYNTHETIC CUSTOMER PROFILE (demo data, not a real person)\nCustomer Name: Rahul Verma\nCustomer Since: 2016\nAverage Monthly Balance: 420000\nProducts Held: savings account, credit card, home loan, mutual funds\nCard Spend Last 12 Months: 1150000\nMissed Payments: 0\nRelationship Notes: refers friends, prefers digital channels"
     }
