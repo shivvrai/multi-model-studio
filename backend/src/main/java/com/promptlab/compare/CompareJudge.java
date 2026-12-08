@@ -28,7 +28,7 @@ public final class CompareJudge {
     static final int MAX_ANSWER_CHARS = 4_000;
     static final int MAX_QUESTION_CHARS = 4_000;
 
-    static final String SYSTEM = """
+    public static final String SYSTEM = """
             You are a strict, fair evaluator comparing answers that different AI assistants gave to the same user message.
             There is no reference answer: judge each answer on its own merits and against the others.
             Rate every answer from 1 to 5 on these criteria together:
@@ -50,19 +50,19 @@ public final class CompareJudge {
     public record Verdict(List<Rating> ratings, Long bestKey, String summary) {}
 
     /** The order the judge sees the candidates in: a shuffle seeded by the turn, so it is stable for one turn. */
-    static List<Candidate> shuffled(List<Candidate> in, long seed) {
+    public static List<Candidate> shuffled(List<Candidate> in, long seed) {
         List<Candidate> out = new ArrayList<>(in);
         out.sort(Comparator.comparingLong(Candidate::key));
         Collections.shuffle(out, new Random(seed * 31 + 7));
         return out;
     }
 
-    static String label(int i) {
+    public static String label(int i) {
         return i < 26 ? String.valueOf((char) ('A' + i)) : "A" + i;
     }
 
     /** JSON Schema of the judge's reply, with the labels and "none" as the only allowed values for best. */
-    static JsonNode schema(int n) {
+    public static JsonNode schema(int n) {
         ObjectNode root = Jsons.MAPPER.createObjectNode();
         root.put("type", "object");
         ObjectNode props = root.putObject("properties");
@@ -94,7 +94,7 @@ public final class CompareJudge {
         return root;
     }
 
-    static String userMessage(List<String> earlierQuestions, String question, List<Candidate> ordered) {
+    public static String userMessage(List<String> earlierQuestions, String question, List<Candidate> ordered) {
         byte[] bytes = new byte[6];
         BOUNDARY_RNG.nextBytes(bytes);
         String b = HexFormat.of().formatHex(bytes);
@@ -130,7 +130,7 @@ public final class CompareJudge {
     }
 
     /** Maps the judge's labelled reply back to candidates. Throws when the reply is not usable. */
-    static Verdict parse(JsonNode reply, List<Candidate> ordered) {
+    public static Verdict parse(JsonNode reply, List<Candidate> ordered) {
         if (reply == null || !reply.path("ratings").isArray()) throw new IllegalStateException("the judge reply has no ratings list");
         Map<String, Candidate> byLabel = new LinkedHashMap<>();
         for (int i = 0; i < ordered.size(); i++) byLabel.put(label(i), ordered.get(i));
@@ -151,7 +151,7 @@ public final class CompareJudge {
     }
 
     /** DEMO mode: a deterministic stand-in verdict, clearly labelled as simulated. */
-    static Verdict simulated(List<Candidate> ordered, long seed) {
+    public static Verdict simulated(List<Candidate> ordered, long seed) {
         List<Rating> out = new ArrayList<>();
         Rating top = null;
         for (int i = 0; i < ordered.size(); i++) {

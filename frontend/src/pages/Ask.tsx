@@ -3,15 +3,19 @@ import { Link } from "react-router-dom";
 import {
   AlertCircle,
   AlertTriangle,
+  Award,
+  BarChart3,
   Brain,
   Check,
+  CheckCircle2,
   ChevronDown,
+  ChevronUp,
   Compass,
   EyeOff,
   FlaskConical,
   MessageSquarePlus,
-  Plus,
   RefreshCw,
+  Scale,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -25,6 +29,7 @@ import {
   X,
 } from "lucide-react";
 import { del, get, post, put, streamSse } from "../api";
+import { useAuth } from "../auth";
 import AnswerView from "../components/AnswerView";
 import DetailModePicker from "../components/DetailModePicker";
 import Markdown from "../components/Markdown";
@@ -35,7 +40,7 @@ import { Card, CardContent, CardHeader } from "../components/ui/card";
 import { Input, Label, Textarea } from "../components/ui/input";
 import { NativeSelect } from "../components/ui/select";
 import { useToast } from "../components/ui/toast";
-import { validateAskInputs, variableHelp, variableLabel, variableType } from "../lib/ask";
+import { variableHelp, variableLabel, variableType } from "../lib/ask";
 import { cn, providerLabel } from "../lib/utils";
 import type {
   AskConversation,
@@ -44,7 +49,6 @@ import type {
   AskSpend,
   ConsumerPrompt,
   MemoryEvent,
-  MemoryKey,
   MemorySettings,
   Model,
   PromptVariable,
@@ -73,47 +77,72 @@ function categoryIcon(cat?: string | null) {
   return Sparkles;
 }
 
+function starterPromptsFor(assistant?: ConsumerPrompt | null): string[] {
+  const cat = (assistant?.category ?? "").toLowerCase();
+  if (cat === "science") {
+    return [
+      "Explain osmosis in simple terms",
+      "Why does ice float on liquid water?",
+      "Give me 2 active-recall study tips",
+    ];
+  }
+  if (cat === "personal" || cat === "personal life") {
+    return [
+      "Help me plan a focused 2-hour evening routine",
+      "How do I balance study and work without burning out?",
+      "Suggest 3 small habits I can start this week",
+    ];
+  }
+  if (cat === "finance") {
+    return [
+      "What is my monthly net pay and annual income?",
+      "How do PF and TDS affect take-home pay?",
+      "What savings rate should I target each month?",
+    ];
+  }
+  return [
+    "Summarize key priorities for my week cleanly",
+    "Draft a concise update message for my team",
+    "Help me brainstorm practical next steps",
+  ];
+}
+
+interface JudgeTurnVerdict {
+  bestModelId: number | null;
+  summary: string;
+  demo: boolean;
+  ratings: { key: number; label: string; score: number; reason: string }[];
+}
+
 type ThreadBlock =
   | { kind: "USER"; message: AskMessage }
-  | { kind: "ASSISTANT_GROUP"; messages: AskMessage[] };
+  | { kind: "ASSISTANT_GROUP"; userMessageId: number | null; messages: AskMessage[] };
 
 function groupMessages(messages: AskMessage[]): ThreadBlock[] {
   const out: ThreadBlock[] = [];
+  let lastUserId: number | null = null;
   for (const m of messages) {
     if (m.role === "USER") {
+      lastUserId = m.id;
       out.push({ kind: "USER", message: m });
     } else {
       const last = out[out.length - 1];
       if (last && last.kind === "ASSISTANT_GROUP") {
         last.messages.push(m);
       } else {
-        out.push({ kind: "ASSISTANT_GROUP", messages: [m] });
+        out.push({ kind: "ASSISTANT_GROUP", userMessageId: lastUserId, messages: [m] });
       }
     }
   }
   return out;
 }
 
-function detectMissingFinanceKeys(text: string, catalogue: MemoryKey[]): MemoryKey[] {
-  if (!text) return [];
-  const lower = text.toLowerCase();
-  if (!lower.includes("missing") && !lower.includes("add your") && !lower.includes("not saved")) return [];
-  const matches: MemoryKey[] = [];
-  for (const k of catalogue) {
-    if (k.memoryType !== "FINANCE") continue;
-    if (lower.includes(k.label.toLowerCase()) || lower.includes(k.key.replace(/_/g, " "))) {
-      matches.push(k);
-    }
-  }
-  return matches.slice(0, 3);
-}
-
 export default function Ask() {
+  const { has } = useAuth();
   const { success, error: toastError } = useToast();
 
   const assistants = useLoad(() => get<ConsumerPrompt[]>("/api/ask/assistants"), []);
   const models = useLoad(() => get<Model[]>("/api/models"), []);
-  const memKeys = useLoad(() => get<MemoryKey[]>("/api/memory/keys"), []);
   const memSettings = useLoad(() => get<MemorySettings>("/api/memory/settings"), []);
   const conversations = useLoad(() => get<AskConversation[]>("/api/ask/conversations"), []);
   const spend = useLoad(() => get<AskSpend>("/api/ask/spend"), []);
@@ -121,7 +150,7 @@ export default function Ask() {
   const [selectedPromptId, setSelectedPromptId] = useState<number | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [prefilledKeys, setPrefilledKeys] = useState<Record<string, boolean>>({});
-  const [touched, setTouched] = useState(false);
+  const [showOptionalFields, setShowOptionalFields] = useState(false);
 
   const [selectedModelIds, setSelectedModelIds] = useState<number[]>([]);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -139,14 +168,15 @@ export default function Ask() {
   const [activeConv, setActiveConv] = useState<AskConversation | null>(null);
   const [streamingByModel, setStreamingByModel] = useState<Record<number, { content: string; ttftMs: number | null; status: string }>>({});
   const [pendingUserText, setPendingUserText] = useState<string | null>(null);
-  const [followUp, setFollowUp] = useState("");
+  const [messageInput, setMessageInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
   const [estimate, setEstimate] = useState<AskEstimate | null>(null);
-  const [quickAddKey, setQuickAddKey] = useState<MemoryKey | null>(null);
-  const [quickAddVal, setQuickAddVal] = useState("");
-  const [quickAddSaving, setQuickAddSaving] = useState(false);
+  const [verdictsByUserMsg, setVerdictsByUserMsg] = useState<Record<number, JudgeTurnVerdict>>({});
+  const [judgingUserMsgId, setJudgingUserMsgId] = useState<number | null>(null);
+  const [rubricPromptOpenFor, setRubricPromptOpenFor] = useState<number | null>(null);
+  const [customRubric, setCustomRubric] = useState("");
 
   const abortRef = useRef<AbortController | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
@@ -155,14 +185,12 @@ export default function Ask() {
 
   const usableModels = useMemo(() => (models.data ?? []).filter((m) => m.usable), [models.data]);
 
-  // Pick first available assistant on mount
   useEffect(() => {
     if (!selectedPromptId && assistants.data && assistants.data.length > 0) {
       setSelectedPromptId(assistants.data[0].id);
     }
   }, [assistants.data, selectedPromptId]);
 
-  // Pick 1 default usable model on mount
   useEffect(() => {
     if (usableModels.length > 0 && selectedModelIds.length === 0) {
       setSelectedModelIds([usableModels[0].id]);
@@ -174,20 +202,18 @@ export default function Ask() {
     [assistants.data, activeConv?.promptId, selectedPromptId],
   );
 
-  // Sync outputFormat default from selected assistant when starting fresh
   useEffect(() => {
     if (selectedPrompt && !activeConv) {
       setOutputFormat(selectedPrompt.outputFormat === "JSON" ? "JSON" : "TEXT");
+      setShowOptionalFields(false);
     }
   }, [selectedPrompt?.id, activeConv]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Load prefill for opening form (skipped in temporary mode)
   useEffect(() => {
     if (!selectedPrompt || activeConv) return;
     if (temporaryMode) {
       setPrefilledKeys({});
       setValues(initialValuesFor(selectedPrompt.variables, {}));
-      setTouched(false);
       return;
     }
     let cancelled = false;
@@ -200,7 +226,6 @@ export default function Ask() {
         }
         setPrefilledKeys(mark);
         setValues(initialValuesFor(selectedPrompt.variables, prefill));
-        setTouched(false);
       })
       .catch(() => {
         if (cancelled) return;
@@ -218,23 +243,22 @@ export default function Ask() {
       setEstimate(null);
       return;
     }
-    const contentText = activeConv ? followUp : (values.question ?? Object.values(values).find((v) => v.trim()) ?? "");
     const t = setTimeout(() => {
       post<AskEstimate>("/api/ask/estimate", {
         conversationId: activeConv?.id ?? null,
         promptId: selectedPrompt.id,
         modelIds: selectedModelIds,
         values: activeConv ? {} : values,
-        content: contentText,
+        content: messageInput,
         responseDetail: detail,
         outputFormat,
         temporary: activeConv ? activeConv.temporary : temporaryMode,
       })
         .then(setEstimate)
         .catch(() => {});
-    }, 280);
+    }, 260);
     return () => clearTimeout(t);
-  }, [selectedPrompt?.id, activeConv?.id, selectedModelIds, detail, outputFormat, followUp, values, temporaryMode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedPrompt?.id, activeConv?.id, selectedModelIds, detail, outputFormat, messageInput, values, temporaryMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const assistantsByCategory = useMemo(() => {
     const groups = new Map<string, ConsumerPrompt[]>();
@@ -247,15 +271,15 @@ export default function Ask() {
     return [...groups.entries()];
   }, [assistants.data]);
 
-  const clientErrors = useMemo(
-    () => (selectedPrompt ? validateAskInputs(selectedPrompt.variables, values) : {}),
-    [selectedPrompt, values],
+  const nonQuestionVars = useMemo(
+    () => (selectedPrompt?.variables ?? []).filter((v) => v.name !== "question"),
+    [selectedPrompt],
   );
 
   function toggleModel(id: number) {
     setSelectedModelIds((prev) => {
       if (prev.includes(id)) {
-        if (prev.length === 1) return prev; // Keep at least 1 model selected
+        if (prev.length === 1) return prev;
         return prev.filter((x) => x !== id);
       }
       if (prev.length >= 4) {
@@ -273,7 +297,8 @@ export default function Ask() {
     setPendingUserText(null);
     setActiveConv(null);
     setError(null);
-    setFollowUp("");
+    setMessageInput("");
+    setVerdictsByUserMsg({});
     if (nextPromptId !== undefined) setSelectedPromptId(nextPromptId);
     if (asTemporary !== undefined) setTemporaryMode(asTemporary);
   }
@@ -405,48 +430,19 @@ export default function Ask() {
     }
   }
 
-  async function submitStartForm() {
-    if (!selectedPrompt || selectedModelIds.length === 0) return;
-    setTouched(true);
-    if (Object.keys(clientErrors).length > 0) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await post<{ conversation: AskConversation; savedFormEvents: MemoryEvent[] }>("/api/ask/conversations", {
-        promptId: selectedPrompt.id,
-        modelIds: selectedModelIds,
-        values,
-        responseDetail: detail,
-        outputFormat,
-        temporary: temporaryMode,
-      });
-      setActiveConv(res.conversation);
-      await conversations.reload();
-      if (res.conversation.messages.length > 0) {
-        await runStream(res.conversation.id, { replyToLast: true });
-      } else {
-        setBusy(false);
-      }
-    } catch (e) {
-      setError(e);
-      setBusy(false);
-    }
-  }
-
-  async function submitComposer() {
-    const text = followUp.trim();
+  async function submitMessage(overrideText?: string) {
+    const text = (overrideText ?? messageInput).trim();
     if (!text || busy) return;
-    setFollowUp("");
+    setMessageInput("");
     if (!activeConv) {
       if (!selectedPrompt || selectedModelIds.length === 0) return;
       setBusy(true);
       setError(null);
       try {
-        const vals = { ...values, question: text };
         const res = await post<{ conversation: AskConversation }>("/api/ask/conversations", {
           promptId: selectedPrompt.id,
           modelIds: selectedModelIds,
-          values: vals,
+          values: { ...values, question: text },
           responseDetail: detail,
           outputFormat,
           temporary: temporaryMode,
@@ -482,6 +478,24 @@ export default function Ask() {
       toastError((e as Error).message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function runJudgeTurn(userMsgId: number, rubric?: string) {
+    if (!activeConv) return;
+    setJudgingUserMsgId(userMsgId);
+    try {
+      const verdict = await post<JudgeTurnVerdict>(
+        `/api/ask/conversations/${activeConv.id}/turns/${userMsgId}/judge`,
+        { rubric: rubric?.trim() || null },
+      );
+      setVerdictsByUserMsg((prev) => ({ ...prev, [userMsgId]: verdict }));
+      setRubricPromptOpenFor(null);
+      await spend.reload();
+    } catch (e) {
+      toastError((e as Error).message);
+    } finally {
+      setJudgingUserMsgId(null);
     }
   }
 
@@ -556,32 +570,17 @@ export default function Ask() {
     }
   }
 
-  async function submitQuickAddFinance() {
-    if (!quickAddKey || !quickAddVal.trim()) return;
-    setQuickAddSaving(true);
-    try {
-      await post("/api/memory", { type: "FINANCE", key: quickAddKey.key, text: quickAddVal.trim() });
-      setQuickAddKey(null);
-      setQuickAddVal("");
-      success(`Added ${quickAddKey.label} to your memory`);
-    } catch (e) {
-      toastError((e as Error).message);
-    } finally {
-      setQuickAddSaving(false);
-    }
-  }
-
   const threadBlocks = useMemo(() => groupMessages(activeConv?.messages ?? []), [activeConv?.messages]);
   const selectedModelsList = useMemo(
     () => selectedModelIds.map((id) => usableModels.find((m) => m.id === id)).filter((m): m is Model => !!m),
     [selectedModelIds, usableModels],
   );
-  const nonQuestionVars = useMemo(
-    () => (selectedPrompt?.variables ?? []).filter((v) => v.name !== "question"),
-    [selectedPrompt],
-  );
+  const canSeeProLinks = has("ADMIN", "PROMPT_CREATOR", "ANALYST");
 
   if (assistants.loading || models.loading) return <Spinner />;
+
+  const AssistantIcon = categoryIcon(selectedPrompt?.category);
+  const starters = starterPromptsFor(selectedPrompt);
 
   return (
     <div className="grid grid-cols-1 gap-4 md:grid-cols-[230px_1fr] items-start">
@@ -594,7 +593,7 @@ export default function Ask() {
           <Button
             size="sm"
             variant={temporaryMode && !activeConv ? "default" : "outline"}
-            title="Start a temporary chat (reads and saves NO memories, auto-deletes in 24h)"
+            title="Start a temporary chat (reads & saves NO memories, auto-deletes in 24h)"
             onClick={() => startNewChat(undefined, !temporaryMode)}
           >
             <EyeOff className="h-4 w-4" />
@@ -609,10 +608,10 @@ export default function Ask() {
             <div className="py-4 text-center text-[12px] text-[var(--text-muted)]">Loading…</div>
           ) : (conversations.data ?? []).length === 0 ? (
             <div className="rounded-[6px] border border-dashed border-[var(--border)] p-3 text-[12px] text-[var(--text-muted)]">
-              No saved chats yet. Pick an assistant to begin.
+              No chats yet. Start typing below.
             </div>
           ) : (
-            <div className="max-h-[460px] overflow-y-auto space-y-1">
+            <div className="max-h-[480px] overflow-y-auto space-y-1">
               {(conversations.data ?? []).map((c) => {
                 const active = activeConv?.id === c.id;
                 const totTok = (c.totalInputTokens ?? 0) + (c.totalOutputTokens ?? 0);
@@ -634,7 +633,7 @@ export default function Ask() {
                         <span className="truncate">{c.title}</span>
                       </div>
                       <div className="truncate text-[11px] text-[var(--text-muted)]">
-                        {c.promptCategory || "Other"} · {fmtNum(totTok)} tok · {fmtUsd(c.totalCost ?? 0)}
+                        {fmtNum(totTok)} tok · {fmtUsd(c.totalCost ?? 0)}
                       </div>
                     </button>
                     <button
@@ -653,17 +652,17 @@ export default function Ask() {
         </div>
       </aside>
 
-      {/* Main Workspace */}
-      <div className="space-y-4 min-w-0">
-        {/* Top Bar: Assistant Picker, Multi-Model Select, Detail, Output Text/JSON, Temporary, Memory & Totals */}
+      {/* Main Chat Workspace */}
+      <div className="flex flex-col gap-4 min-w-0">
+        {/* Clean Single Top Control Strip */}
         <Card>
-          <CardContent className="p-3 space-y-3">
+          <CardContent className="p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                {/* Assistant dropdown grouped by category */}
+                {/* Assistant dropdown */}
                 <NativeSelect
                   aria-label="Assistant"
-                  className="h-8 text-[12.5px] max-w-[230px]"
+                  className="h-8 text-[12.5px] max-w-[210px]"
                   disabled={!!activeConv}
                   value={selectedPrompt?.id ?? ""}
                   onChange={(e) => {
@@ -682,7 +681,7 @@ export default function Ask() {
                   ))}
                 </NativeSelect>
 
-                {/* Model Multi-Select (1-4 models) */}
+                {/* Model dropdown (pick 1-4 models) */}
                 <div className="relative">
                   <Button
                     type="button"
@@ -766,7 +765,7 @@ export default function Ask() {
                   ))}
                 </div>
 
-                {/* Temporary Chat Pill */}
+                {/* Temporary Chat */}
                 <button
                   type="button"
                   disabled={!!activeConv}
@@ -777,16 +776,16 @@ export default function Ask() {
                       ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text)] font-medium"
                       : "border-[var(--border)] bg-transparent text-[var(--text-muted)]",
                   )}
-                  title="Temporary chat reads and saves NO memories, and is auto-deleted after 24 hours"
+                  title="Temporary chat reads & saves NO memories, deleted after 24h"
                 >
                   <EyeOff className="h-3.5 w-3.5" /> Temporary
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 text-[12px]">
+              <div className="flex flex-wrap items-center gap-2 text-[12px]">
                 {activeConv && (
                   <span className="font-mono text-[var(--text-muted)] tabular-nums">
-                    Chat: {fmtNum(activeConv.totalInputTokens)} in · {fmtNum(activeConv.totalOutputTokens)} out · {fmtUsd(activeConv.totalCost)}
+                    In {fmtNum(activeConv.totalInputTokens)} · Out {fmtNum(activeConv.totalOutputTokens)} · {fmtUsd(activeConv.totalCost)}
                   </span>
                 )}
                 {spend.data && (
@@ -794,6 +793,24 @@ export default function Ask() {
                     Month: {fmtUsd(spend.data.spentUsd)}
                     {spend.data.budgetLimitUsd != null && ` / ${fmtUsd(spend.data.budgetLimitUsd)}`}
                   </span>
+                )}
+                {canSeeProLinks && (
+                  <>
+                    <Link
+                      to="/evals"
+                      className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--border)] px-2 py-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--panel-subtle)] no-underline"
+                      title="Golden-set Evals & LLM-as-Judge Rubrics"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Evals
+                    </Link>
+                    <Link
+                      to="/usage"
+                      className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--border)] px-2 py-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--panel-subtle)] no-underline"
+                      title="Token Consumption & Spend Analytics"
+                    >
+                      <BarChart3 className="h-3.5 w-3.5" /> Analytics
+                    </Link>
+                  </>
                 )}
                 <Link
                   to="/memory"
@@ -803,48 +820,25 @@ export default function Ask() {
                 </Link>
               </div>
             </div>
-
-            {/* Selected Assistant Identity + Allowed Memory Types (zero system instructions leaked!) */}
-            {selectedPrompt && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2 text-[12px] text-[var(--text-muted)]">
-                <div className="flex items-center gap-2 flex-wrap">
-                  {(() => {
-                    const Icon = categoryIcon(selectedPrompt.category);
-                    return <Icon className="h-4 w-4 text-[var(--accent)] shrink-0" />;
-                  })()}
-                  <span className="font-semibold text-[var(--text)]">{selectedPrompt.name}</span>
-                  <Badge tone="neutral">{selectedPrompt.category || "Other"}</Badge>
-                  {selectedPrompt.description && <span>{selectedPrompt.description}</span>}
-                </div>
-                {!(activeConv ? activeConv.temporary : temporaryMode) && (
-                  <div className="flex items-center gap-1 flex-wrap">
-                    <span>Reads memory:</span>
-                    {(selectedPrompt.memoryTypes ?? ["PROFILE", "PREFERENCE"]).map((mt) => (
-                      <Badge key={mt} tone="accent" mono>{mt}</Badge>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
           </CardContent>
         </Card>
 
-        {/* Consent / Paused / Temporary Notices */}
+        {/* Minimal Status Notices */}
         {memSettings.data && !memSettings.data.memoryEnabled && (
           <Alert tone="warn" className="text-[12.5px]">
-            Memory is turned OFF. Assistants won&apos;t read or save memories.{" "}
+            Memory is paused.{" "}
             <Link to="/memory" className="underline font-medium">Turn ON in Manage memory</Link>.
           </Alert>
         )}
         {(activeConv ? activeConv.temporary : temporaryMode) && (
           <Alert tone="info" className="text-[12.5px]">
-            <strong>Temporary chat</strong> — does not read or save memories, and is automatically deleted after 24 hours.
+            <strong>Temporary chat</strong> — memory off, automatically deleted after 24 hours.
           </Alert>
         )}
         {!consentDismissed && memSettings.data?.memoryEnabled && !(activeConv?.temporary || temporaryMode) && (
           <Alert tone="info" className="flex items-center justify-between gap-3 text-[12.5px]">
             <span>
-              I&apos;ll remember useful things you tell me, like your job or preferences, to help in future chats. You can see or delete them anytime in{" "}
+              I&apos;ll remember helpful things you tell me to personalize future chats. Manage or delete them anytime in{" "}
               <Link to="/memory" className="underline font-medium">Your memory</Link>.
             </span>
             <Button
@@ -862,112 +856,33 @@ export default function Ask() {
 
         <ErrorBox error={error} />
 
-        {/* Empty State / Optional Assistant Form Card before Starting Conversation */}
-        {!activeConv && (
-          <Card>
-            <CardContent className="p-5 space-y-4">
-              {assistantsByCategory.length > 1 && (
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {(assistants.data ?? []).slice(0, 12).map((a) => {
-                    const Icon = categoryIcon(a.category);
-                    const picked = selectedPrompt?.id === a.id;
-                    return (
-                      <button
-                        key={a.id}
-                        type="button"
-                        onClick={() => setSelectedPromptId(a.id)}
-                        className={cn(
-                          "rounded-[8px] border p-3 text-left transition-colors cursor-pointer min-w-0",
-                          picked
-                            ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                            : "border-[var(--border)] bg-[var(--panel-subtle)]/40 hover:bg-[var(--panel-subtle)]",
-                        )}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
-                          <span className="inline-flex items-center gap-1.5 font-medium text-[13px] text-[var(--text)] min-w-0 truncate">
-                            <Icon className="h-4 w-4 text-[var(--accent)] shrink-0" />
-                            <span className="truncate">{a.name}</span>
-                          </span>
-                          <Badge tone="neutral" className="shrink-0">{a.category || "Other"}</Badge>
-                        </div>
-                        {a.description && (
-                          <div className="mt-1 text-[11.5px] text-[var(--text-muted)] line-clamp-2">{a.description}</div>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+        {/* Calm ChatGPT-style Empty State (NO 9-card grid, NO second form) */}
+        {!activeConv && threadBlocks.length === 0 && !pendingUserText && (
+          <div className="flex flex-col items-center justify-center rounded-[12px] border border-dashed border-[var(--border)] bg-[var(--panel)]/60 px-6 py-14 text-center space-y-4">
+            <div className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">
+              <AssistantIcon className="h-5 w-5" />
+            </div>
+            <div className="space-y-1 max-w-md">
+              <h2 className="m-0 text-[20px] font-semibold text-[var(--text)]">
+                {selectedPrompt?.name ?? "How can I help today?"}
+              </h2>
+              {selectedPrompt?.description && (
+                <p className="m-0 text-[13px] text-[var(--text-muted)]">{selectedPrompt.description}</p>
               )}
-
-              {selectedPrompt && selectedPrompt.variables.length > 0 && (
-                <div className="space-y-3 border-t border-[var(--border)] pt-4">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {selectedPrompt.variables.map((v) => {
-                      const errMsg = touched ? clientErrors[v.name] : undefined;
-                      const fieldType = variableType(v);
-                      const isPrefilled = !!prefilledKeys[v.name];
-                      return (
-                        <div key={v.name} className={fieldType === "LONG_TEXT" ? "sm:col-span-2" : ""}>
-                          <div className="flex items-center justify-between gap-2 mb-1">
-                            <Label htmlFor={`ask-v-${v.name}`}>
-                              {variableLabel(v)}
-                              {v.required && <span className="text-[var(--error)] ml-0.5">*</span>}
-                            </Label>
-                            {isPrefilled && <Badge tone="accent">from your memory</Badge>}
-                          </div>
-                          {fieldType === "LONG_TEXT" ? (
-                            <Textarea
-                              id={`ask-v-${v.name}`}
-                              rows={2}
-                              value={values[v.name] ?? ""}
-                              placeholder={variableHelp(v) ?? "Type your question…"}
-                              onChange={(e) => setValues((p) => ({ ...p, [v.name]: e.target.value }))}
-                            />
-                          ) : fieldType === "SELECT" ? (
-                            <NativeSelect
-                              id={`ask-v-${v.name}`}
-                              value={values[v.name] ?? ""}
-                              onChange={(e) => setValues((p) => ({ ...p, [v.name]: e.target.value }))}
-                            >
-                              <option value="">Choose…</option>
-                              {(v.options ?? []).map((opt) => (
-                                <option key={opt} value={opt}>{opt}</option>
-                              ))}
-                            </NativeSelect>
-                          ) : (
-                            <Input
-                              id={`ask-v-${v.name}`}
-                              type={fieldType === "DATE" ? "date" : "text"}
-                              value={values[v.name] ?? ""}
-                              placeholder={variableHelp(v) ?? ""}
-                              onChange={(e) => setValues((p) => ({ ...p, [v.name]: e.target.value }))}
-                            />
-                          )}
-                          {errMsg && <div className="mt-1 text-[11.5px] text-[var(--error)]">{errMsg}</div>}
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    {estimate && (
-                      <div className="text-[11.5px] font-mono text-[var(--text-muted)]">
-                        Est: ~{fmtNum(estimate.inputTokens)} in tok · total {fmtUsd(estimate.expectedTotal)} (max {fmtUsd(estimate.maxTotal)})
-                      </div>
-                    )}
-                    <Button onClick={submitStartForm} disabled={busy || selectedModelIds.length === 0}>
-                      <Send className="h-3.5 w-3.5" /> Start chat
-                    </Button>
-                  </div>
-                </div>
-              )}
-
-              {selectedPrompt && nonQuestionVars.length === 0 && (
-                <div className="text-[12.5px] text-[var(--text-muted)]">
-                  Ask anything below — no setup form needed.
-                </div>
-              )}
-            </CardContent>
-          </Card>
+            </div>
+            <div className="flex flex-wrap justify-center gap-2 pt-1 max-w-xl">
+              {starters.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setMessageInput(s)}
+                  className="rounded-full border border-[var(--border)] bg-[var(--panel)] px-3 py-1.5 text-[12.5px] text-[var(--text)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] transition-colors cursor-pointer"
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
         )}
 
         {/* Chat Thread */}
@@ -1045,158 +960,193 @@ export default function Ask() {
               }
 
               const cols = block.messages.length;
+              const userTurnId = block.userMessageId;
+              const verdict = userTurnId ? verdictsByUserMsg[userTurnId] : undefined;
+              const canJudge = cols >= 2 && userTurnId && block.messages.filter((x) => x.status === "SUCCEEDED").length >= 2;
+
               return (
-                <div
-                  key={`grp-${idx}`}
-                  className={cn(
-                    "grid gap-3",
-                    cols === 1 ? "grid-cols-1" : cols === 2 ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1 md:grid-cols-2 xl:grid-cols-3",
-                  )}
-                >
-                  {block.messages.map((m) => {
-                    const failed = m.status === "FAILED" || m.status === "TIMEOUT";
-                    const missingFin = selectedPrompt?.category?.toLowerCase() === "finance"
-                      ? detectMissingFinanceKeys(m.content, memKeys.data ?? [])
-                      : [];
-                    return (
-                      <Card key={m.id} className={cn("min-w-0", failed && "border-[var(--error)]/40")}>
-                        <CardHeader className="flex-row items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-2.5">
-                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                            {m.providerCode && (
-                              <ProviderBadge providerCode={m.providerCode} modelIdentifier={m.modelIdentifier ?? ""} />
-                            )}
-                            <span className="font-medium text-[13px] truncate">{m.modelDisplayName ?? "Assistant"}</span>
-                            {m.demo && <Badge tone="accent" mono>DEMO</Badge>}
-                            {m.outputFormat === "JSON" && (
-                              <Badge tone={m.schemaValidationStatus === "INVALID" || m.jsonParseStatus === "INVALID" ? "warning" : "success"}>
-                                {m.schemaValidationStatus === "VALID" ? "Valid JSON" : "Check JSON"}
-                              </Badge>
-                            )}
-                          </div>
-                          {cols > 1 && m.modelId && (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="h-7 text-[11.5px]"
-                              onClick={() => continueWithModel(m.modelId!)}
-                            >
-                              Continue with this model
-                            </Button>
-                          )}
-                        </CardHeader>
-
-                        <CardContent className="p-4 space-y-3">
-                          {failed ? (
-                            <Alert tone="error" className="flex items-center justify-between gap-2 text-[12.5px]">
-                              <span className="flex items-center gap-1.5">
-                                <AlertCircle className="h-4 w-4 shrink-0" />
-                                {m.errorMessage || `Model ${m.status.toLowerCase()}`}
-                              </span>
-                              <Button size="sm" variant="outline" onClick={() => retryFailedMessage(m)}>
-                                <RefreshCw className="h-3.5 w-3.5" /> Retry
+                <div key={`grp-${idx}`} className="space-y-2">
+                  <div
+                    className={cn(
+                      "grid gap-3",
+                      cols === 1 ? "grid-cols-1" : cols === 2 ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1 md:grid-cols-2 xl:grid-cols-3",
+                    )}
+                  >
+                    {block.messages.map((m) => {
+                      const failed = m.status === "FAILED" || m.status === "TIMEOUT";
+                      const judgeRating = verdict?.ratings.find((r) => r.key === m.modelId);
+                      const isBest = !!verdict && verdict.bestModelId != null && verdict.bestModelId === m.modelId;
+                      return (
+                        <Card key={m.id} className={cn("min-w-0", failed && "border-[var(--error)]/40", isBest && "border-[var(--success)]")}>
+                          <CardHeader className="flex-row items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-2.5">
+                            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                              {m.providerCode && (
+                                <ProviderBadge providerCode={m.providerCode} modelIdentifier={m.modelIdentifier ?? ""} />
+                              )}
+                              <span className="font-medium text-[13px] truncate">{m.modelDisplayName ?? "Assistant"}</span>
+                              {m.demo && <Badge tone="accent" mono>DEMO</Badge>}
+                              {m.outputFormat === "JSON" && (
+                                <Badge tone={m.schemaValidationStatus === "INVALID" || m.jsonParseStatus === "INVALID" ? "warning" : "success"}>
+                                  {m.schemaValidationStatus === "VALID" ? "Valid JSON" : "Check JSON"}
+                                </Badge>
+                              )}
+                              {isBest && (
+                                <Badge tone="success">
+                                  <Award className="h-3 w-3 mr-0.5 inline" /> Best ({judgeRating?.score}/5)
+                                </Badge>
+                              )}
+                              {!isBest && judgeRating && (
+                                <Badge tone="neutral">{judgeRating.score}/5</Badge>
+                              )}
+                            </div>
+                            {cols > 1 && m.modelId && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 text-[11.5px]"
+                                onClick={() => continueWithModel(m.modelId!)}
+                              >
+                                Continue
                               </Button>
-                            </Alert>
-                          ) : m.outputFormat === "JSON" || m.rawJson ? (
-                            <div className="space-y-2">
-                              {m.schemaErrors && m.schemaErrors.length > 0 && (
-                                <Alert tone="warn" className="text-[12px]">
-                                  Schema errors: {m.schemaErrors.join("; ")}
-                                </Alert>
-                              )}
-                              <AnswerView
-                                text={m.content}
-                                defaultMode="json"
-                                downloadFilename={`ask-reply-${m.id}`}
-                                storageKey={`ask-${m.id}`}
-                              />
-                            </div>
-                          ) : (
-                            <Markdown text={m.content} />
-                          )}
+                            )}
+                          </CardHeader>
 
-                          {/* Grounded Citations & Finance Number Verification */}
-                          {!failed && (m.citations.length > 0 || (selectedPrompt?.category?.toLowerCase() === "finance" && m.verification)) && (
-                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                              {m.citations.map((c) => (
-                                <Badge key={c.refId} tone={c.kind === "CALCULATED" ? "accent" : "neutral"} title={c.detail}>
-                                  [{c.refId}] {c.label}
-                                </Badge>
-                              ))}
-                              {selectedPrompt?.category?.toLowerCase() === "finance" && m.verification && (
-                                <Badge tone={m.verification.allVerified ? "success" : "warning"}>
-                                  {m.verification.allVerified ? (
-                                    <><ShieldCheck className="h-3 w-3 mr-0.5 inline" /> Verified figures</>
-                                  ) : (
-                                    <><AlertTriangle className="h-3 w-3 mr-0.5 inline" /> Unverified: {m.verification.unverifiedNumbers.join(", ")}</>
-                                  )}
-                                </Badge>
-                              )}
-                            </div>
-                          )}
-
-                          {missingFin.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {missingFin.map((fk) => (
-                                <Button
-                                  key={fk.key}
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-6 text-[11px]"
-                                  onClick={() => {
-                                    setQuickAddKey(fk);
-                                    setQuickAddVal("");
-                                  }}
-                                >
-                                  <Plus className="h-3 w-3" /> Add {fk.label}
+                          <CardContent className="p-4 space-y-3">
+                            {failed ? (
+                              <Alert tone="error" className="flex items-center justify-between gap-2 text-[12.5px]">
+                                <span className="flex items-center gap-1.5">
+                                  <AlertCircle className="h-4 w-4 shrink-0" />
+                                  {m.errorMessage || `Model ${m.status.toLowerCase()}`}
+                                </span>
+                                <Button size="sm" variant="outline" onClick={() => retryFailedMessage(m)}>
+                                  <RefreshCw className="h-3.5 w-3.5" /> Retry
                                 </Button>
-                              ))}
-                            </div>
-                          )}
+                              </Alert>
+                            ) : m.outputFormat === "JSON" || m.rawJson ? (
+                              <div className="space-y-2">
+                                {m.schemaErrors && m.schemaErrors.length > 0 && (
+                                  <Alert tone="warn" className="text-[12px]">
+                                    Schema errors: {m.schemaErrors.join("; ")}
+                                  </Alert>
+                                )}
+                                <AnswerView
+                                  text={m.content}
+                                  defaultMode="json"
+                                  downloadFilename={`ask-reply-${m.id}`}
+                                  storageKey={`ask-${m.id}`}
+                                />
+                              </div>
+                            ) : (
+                              <Markdown text={m.content} />
+                            )}
 
-                          {/* Muted OpenRouter Footer + Rating */}
-                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2 text-[11px] font-mono text-[var(--text-muted)]">
-                            <span className="break-words">
-                              {m.modelIdentifier ?? "model"} · {fmtNum(m.inputTokens ?? 0)}/{fmtNum(m.outputTokens ?? 0)}/
-                              {fmtNum((m.inputTokens ?? 0) + (m.outputTokens ?? 0))} tok · {fmtUsd(m.cost ?? 0)} ·{" "}
-                              {formatDuration(m.latencyMs)}
-                              {m.ttftMs != null && ` · TTFT ${m.ttftMs}ms`} · {m.status}
-                            </span>
-                            {!failed && (
-                              <div className="flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  title="Good answer"
-                                  onClick={() => rateMessage(m, 1)}
-                                  className={cn(
-                                    "rounded p-1 bg-transparent border-0 cursor-pointer",
-                                    m.rating === true ? "text-[var(--success)]" : "text-[var(--text-muted)] hover:text-[var(--text)]",
-                                  )}
-                                >
-                                  <ThumbsUp className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  title="Poor answer"
-                                  onClick={() => rateMessage(m, -1)}
-                                  className={cn(
-                                    "rounded p-1 bg-transparent border-0 cursor-pointer",
-                                    m.rating === false ? "text-[var(--error)]" : "text-[var(--text-muted)] hover:text-[var(--text)]",
-                                  )}
-                                >
-                                  <ThumbsDown className="h-3.5 w-3.5" />
-                                </button>
+                            {judgeRating && (
+                              <div className="rounded-[6px] border border-[var(--border)] bg-[var(--panel-subtle)]/50 px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)]">
+                                <strong>Judge rubric ({judgeRating.score}/5):</strong> {judgeRating.reason}
                               </div>
                             )}
-                          </div>
-                        </CardContent>
-                      </Card>
-                    );
-                  })}
+
+                            {!failed && (m.citations.length > 0 || (selectedPrompt?.category?.toLowerCase() === "finance" && m.verification)) && (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                {m.citations.map((c) => (
+                                  <Badge key={c.refId} tone={c.kind === "CALCULATED" ? "accent" : "neutral"} title={c.detail}>
+                                    [{c.refId}] {c.label}
+                                  </Badge>
+                                ))}
+                                {selectedPrompt?.category?.toLowerCase() === "finance" && m.verification && (
+                                  <Badge tone={m.verification.allVerified ? "success" : "warning"}>
+                                    {m.verification.allVerified ? (
+                                      <><ShieldCheck className="h-3 w-3 mr-0.5 inline" /> Verified figures</>
+                                    ) : (
+                                      <><AlertTriangle className="h-3 w-3 mr-0.5 inline" /> Unverified: {m.verification.unverifiedNumbers.join(", ")}</>
+                                    )}
+                                  </Badge>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Explicit Input/Output Token & Estimated Cost Footer */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2 text-[11px] font-mono text-[var(--text-muted)]">
+                              <span className="break-words">
+                                In: {fmtNum(m.inputTokens ?? 0)} · Out: {fmtNum(m.outputTokens ?? 0)} tok ·{" "}
+                                Cost: {fmtUsd(m.cost ?? 0)} · {formatDuration(m.latencyMs)}
+                                {m.ttftMs != null && ` · TTFT ${m.ttftMs}ms`}
+                              </span>
+                              {!failed && (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    title="Good answer"
+                                    onClick={() => rateMessage(m, 1)}
+                                    className={cn(
+                                      "rounded p-1 bg-transparent border-0 cursor-pointer",
+                                      m.rating === true ? "text-[var(--success)]" : "text-[var(--text-muted)] hover:text-[var(--text)]",
+                                    )}
+                                  >
+                                    <ThumbsUp className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Poor answer"
+                                    onClick={() => rateMessage(m, -1)}
+                                    className={cn(
+                                      "rounded p-1 bg-transparent border-0 cursor-pointer",
+                                      m.rating === false ? "text-[var(--error)]" : "text-[var(--text-muted)] hover:text-[var(--text)]",
+                                    )}
+                                  >
+                                    <ThumbsDown className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </CardContent>
+                        </Card>
+                      );
+                    })}
+                  </div>
+
+                  {/* Multi-model LLM-as-Judge Bar */}
+                  {canJudge && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                      <div className="text-[12px] text-[var(--text-muted)]">
+                        {verdict && <span>{verdict.summary}</span>}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {rubricPromptOpenFor === userTurnId && (
+                          <Input
+                            className="h-7 w-64 text-[12px]"
+                            placeholder="Optional rubric (e.g. concise & accurate)"
+                            value={customRubric}
+                            onChange={(e) => setCustomRubric(e.target.value)}
+                          />
+                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-[11.5px]"
+                          onClick={() =>
+                            setRubricPromptOpenFor(rubricPromptOpenFor === userTurnId ? null : userTurnId)
+                          }
+                        >
+                          Rubric
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-[11.5px]"
+                          disabled={judgingUserMsgId === userTurnId}
+                          onClick={() => runJudgeTurn(userTurnId!, customRubric)}
+                        >
+                          <Scale className="h-3.5 w-3.5" />
+                          {judgingUserMsgId === userTurnId ? "Judging…" : verdict ? "Re-judge" : "Judge best answer"}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
 
-            {/* Live Streaming Placeholders */}
             {pendingUserText && (
               <div className="flex flex-col items-end">
                 <div className="max-w-[82%] rounded-[12px] bg-[var(--accent)] px-4 py-2.5 text-[13.5px] text-white">
@@ -1208,7 +1158,7 @@ export default function Ask() {
               <div
                 className={cn(
                   "grid gap-3",
-                  Object.keys(streamingByModel).length === 1 ? "grid-cols-1" : "grid-cols-1 lg:grid-cols-2",
+                  Object.keys(streamingByModel).length === 1 ? "grid-cols-1" : "grid-cols-1 md:grid-cols-2",
                 )}
               >
                 {Object.entries(streamingByModel).map(([idStr, st]) => {
@@ -1233,38 +1183,70 @@ export default function Ask() {
           </div>
         )}
 
-        {/* Quick Inline Finance Add Dialog Bar */}
-        {quickAddKey && (
-          <Card className="border-[var(--accent)]/40">
-            <CardContent className="flex flex-wrap items-center gap-2 p-3">
-              <span className="text-[12.5px] font-medium">Add {quickAddKey.label}:</span>
-              <Input
-                className="h-8 w-56"
-                placeholder="e.g. 50000"
-                value={quickAddVal}
-                onChange={(e) => setQuickAddVal(e.target.value)}
-              />
-              <Button size="sm" onClick={submitQuickAddFinance} disabled={quickAddSaving}>Save</Button>
-              <Button size="sm" variant="ghost" onClick={() => setQuickAddKey(null)}>Cancel</Button>
-            </CardContent>
-          </Card>
-        )}
-
-        {/* Composer */}
+        {/* SINGLE Unified Chat Composer (with optional collapsible details only if assistant defines extra variables) */}
         <Card>
-          <CardContent className="p-3 space-y-2">
+          <CardContent className="p-3 space-y-2.5">
+            {!activeConv && nonQuestionVars.length > 0 && (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setShowOptionalFields((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text)] bg-transparent border-0 p-0 cursor-pointer"
+                >
+                  {showOptionalFields ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                  Optional details ({nonQuestionVars.length} fields)
+                </button>
+                {showOptionalFields && (
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)]/40 p-3">
+                    {nonQuestionVars.map((v) => {
+                      const fieldType = variableType(v);
+                      const isPrefilled = !!prefilledKeys[v.name];
+                      return (
+                        <div key={v.name}>
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <Label htmlFor={`ask-v-${v.name}`}>{variableLabel(v)}</Label>
+                            {isPrefilled && <Badge tone="accent">memory</Badge>}
+                          </div>
+                          {fieldType === "SELECT" ? (
+                            <NativeSelect
+                              id={`ask-v-${v.name}`}
+                              value={values[v.name] ?? ""}
+                              onChange={(e) => setValues((p) => ({ ...p, [v.name]: e.target.value }))}
+                            >
+                              <option value="">Choose…</option>
+                              {(v.options ?? []).map((opt) => (
+                                <option key={opt} value={opt}>{opt}</option>
+                              ))}
+                            </NativeSelect>
+                          ) : (
+                            <Input
+                              id={`ask-v-${v.name}`}
+                              type={fieldType === "DATE" ? "date" : "text"}
+                              value={values[v.name] ?? ""}
+                              placeholder={variableHelp(v) ?? ""}
+                              onChange={(e) => setValues((p) => ({ ...p, [v.name]: e.target.value }))}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="flex items-end gap-2">
               <Textarea
                 rows={2}
-                value={followUp}
-                onChange={(e) => setFollowUp(e.target.value)}
+                value={messageInput}
+                onChange={(e) => setMessageInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
-                    submitComposer();
+                    submitMessage();
                   }
                 }}
-                placeholder={activeConv ? "Ask a follow-up…" : "Type a message to chat immediately…"}
+                placeholder={selectedPrompt ? `Message ${selectedPrompt.name}…` : "Message assistant…"}
               />
               {busy ? (
                 <Button type="button" variant="outline" onClick={() => abortRef.current?.abort()}>
@@ -1273,8 +1255,8 @@ export default function Ask() {
               ) : (
                 <Button
                   type="button"
-                  onClick={submitComposer}
-                  disabled={!followUp.trim() || selectedModelIds.length === 0 || !selectedPrompt}
+                  onClick={() => submitMessage()}
+                  disabled={!messageInput.trim() || selectedModelIds.length === 0 || !selectedPrompt}
                 >
                   <Send className="h-4 w-4" /> Send
                 </Button>
@@ -1285,12 +1267,12 @@ export default function Ask() {
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[var(--text-muted)]">
                 <div className="flex flex-wrap items-center gap-2">
                   <span>
-                    Pre-send est: ~{fmtNum(estimate.inputTokens)} in + ~{fmtNum(estimate.models[0]?.expectedOutputTokens ?? 0)} out tok ·{" "}
-                    {fmtUsd(estimate.expectedTotal)} (max {fmtUsd(estimate.maxTotal)})
+                    Est. input: ~{fmtNum(estimate.inputTokens)} tok · Est. output: ~{fmtNum(estimate.models[0]?.expectedOutputTokens ?? 0)} tok ·{" "}
+                    Est. cost: {fmtUsd(estimate.expectedTotal)} (max {fmtUsd(estimate.maxTotal)})
                   </span>
                   {estimate.models.length > 1 && (
                     <span>
-                      ({estimate.models.map((em) => `${em.displayName}: ${fmtUsd(em.expectedCost ?? 0)}`).join(" | ")})
+                      [{estimate.models.map((em) => `${em.displayName}: ${fmtUsd(em.expectedCost ?? 0)}`).join(" | ")}]
                     </span>
                   )}
                 </div>

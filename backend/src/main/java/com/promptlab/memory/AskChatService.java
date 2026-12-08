@@ -120,7 +120,17 @@ public class AskChatService {
 
     @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
     public List<PromptService.ConsumerPrompt> listAssistants(AuthUser u, String q, String category) {
-        return prompts.listApprovedForAsk(u, q, category);
+        return prompts.listApprovedForAsk(u, q, category).stream()
+                .filter(p -> p.variables().stream().anyMatch(v -> "question".equalsIgnoreCase(v.name())))
+                .sorted(Comparator.comparingInt((PromptService.ConsumerPrompt p) -> {
+                    String n = p.name() == null ? "" : p.name().toLowerCase(Locale.ROOT);
+                    if (n.contains("general assistant")) return 0;
+                    if (n.contains("science")) return 1;
+                    if (n.contains("life")) return 2;
+                    if (n.contains("finance")) return 3;
+                    return 4;
+                }).thenComparing(PromptService.ConsumerPrompt::name, String.CASE_INSENSITIVE_ORDER))
+                .toList();
     }
 
     @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
@@ -727,6 +737,64 @@ public class AskChatService {
                     .update();
         }
         return getMessageById(info.convId(), messageId);
+    }
+
+    public record JudgeTurnResponse(Long bestModelId, String summary, boolean demo,
+                                    List<com.promptlab.compare.CompareJudge.Rating> ratings) {}
+
+    /** Uses anonymised/shuffled CompareJudge to rank 2-4 side-by-side Ask replies against an explicit/default rubric. */
+    @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
+    public JudgeTurnResponse judgeTurn(AuthUser u, long conversationId, long userMessageId, Long judgeModelId, String rubric) {
+        requireOwnedConversation(u, conversationId);
+        List<AskMessageDto> all = listMessages(conversationId);
+        AskMessageDto questionMsg = all.stream()
+                .filter(m -> m.id() == userMessageId && "USER".equals(m.role()))
+                .findFirst().orElseThrow(() -> ApiException.notFound("User turn"));
+        List<AskMessageDto> answers = new ArrayList<>();
+        for (AskMessageDto m : all) {
+            if (m.id() <= userMessageId) continue;
+            if ("USER".equals(m.role())) break;
+            if ("ASSISTANT".equals(m.role()) && "SUCCEEDED".equalsIgnoreCase(m.status()) && m.modelId() != null) {
+                answers.add(m);
+            }
+        }
+        if (answers.size() < 2) {
+            throw ApiException.badRequest("Need at least 2 succeeded model replies on this turn to judge");
+        }
+        ModelInfo judge = judgeModelId != null ? models.requireUsable(judgeModelId)
+                : extractionService.cheapestEnabledModel().orElseGet(() -> models.requireUsable(answers.get(0).modelId()));
+        boolean demo = "DEMO".equals(settings.executionMode(u.workspaceId()));
+        int timeout = Math.max(10, settings.getInt(u.workspaceId(), "execution.timeout_seconds", 60));
+
+        List<com.promptlab.compare.CompareJudge.Candidate> ordered = com.promptlab.compare.CompareJudge.shuffled(
+                answers.stream().map(a -> new com.promptlab.compare.CompareJudge.Candidate(a.modelId(), a.content())).toList(),
+                userMessageId);
+        List<String> earlier = all.stream()
+                .filter(m -> "USER".equals(m.role()) && m.id() < userMessageId)
+                .map(AskMessageDto::content)
+                .toList();
+        String sys = com.promptlab.compare.CompareJudge.SYSTEM
+                + (rubric != null && !rubric.isBlank() ? "\nAdditional user rubric: " + rubric.trim() : "");
+        JsonNode schema = com.promptlab.compare.CompareJudge.schema(ordered.size());
+        ProviderRequest req = new ProviderRequest(
+                judge.providerCode(), judge.modelIdentifier(), sys,
+                List.of(ChatMessage.user(com.promptlab.compare.CompareJudge.userMessage(earlier, questionMsg.content(), ordered))),
+                "JSON", schema, Math.min(judge.maxOutputTokens(), 600),
+                judge.supportsNativeJsonSchema(), judge.supportsJsonMode(), 1, null);
+        ProviderResult res = gateway.call(req, demo, Duration.ofSeconds(timeout));
+        try {
+            usage.recordOther(u.id(), judge.id(), "PROMPT_IMPROVEMENT", res.usage());
+        } catch (RuntimeException ex) {
+            log.warn("Failed to record Ask judge usage: {}", ex.toString());
+        }
+        com.promptlab.compare.CompareJudge.Verdict verdict;
+        if (res.demo()) {
+            verdict = com.promptlab.compare.CompareJudge.simulated(ordered, userMessageId);
+        } else {
+            JsonValidationService.Result parsed = json.validate(res.text(), schema);
+            verdict = com.promptlab.compare.CompareJudge.parse(parsed.parsed(), ordered);
+        }
+        return new JudgeTurnResponse(verdict.bestKey(), verdict.summary(), res.demo(), verdict.ratings());
     }
 
     // ------------------------------------------------------------------ Helpers

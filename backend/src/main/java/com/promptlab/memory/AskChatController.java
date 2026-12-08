@@ -29,6 +29,7 @@ public class AskChatController {
     public record PrimaryModelRequest(long modelId) {}
     public record RetryRequest(String responseDetail, String outputFormat) {}
     public record RatingRequest(Integer vote) {}
+    public record JudgeTurnRequest(Long judgeModelId, String rubric) {}
 
     @GetMapping("/assistants")
     @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
@@ -100,6 +101,17 @@ public class AskChatController {
     @Operation(summary = "Rate an assistant reply (1 = upvote, -1 = downvote, null = clear)")
     public AskMessageDto rateMessage(@PathVariable long messageId, @RequestBody RatingRequest req) {
         return chat.rateMessage(CurrentUser.get(), messageId, req.vote());
+    }
+
+    @PostMapping("/conversations/{id}/turns/{userMessageId}/judge")
+    @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
+    @Operation(summary = "Run anonymised LLM-as-judge rubric comparison across 2-4 model replies in a turn")
+    public AskChatService.JudgeTurnResponse judgeTurn(@PathVariable long id,
+                                                      @PathVariable long userMessageId,
+                                                      @RequestBody(required = false) JudgeTurnRequest req) {
+        return chat.judgeTurn(CurrentUser.get(), id, userMessageId,
+                req == null ? null : req.judgeModelId(),
+                req == null ? null : req.rubric());
     }
 
     @PostMapping(value = "/conversations/{id}/messages/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)

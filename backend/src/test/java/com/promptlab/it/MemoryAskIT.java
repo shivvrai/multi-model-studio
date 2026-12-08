@@ -174,6 +174,13 @@ class MemoryAskIT extends TestSupport {
                 .path("message");
         assertThat(retried.path("status").asText()).isEqualTo("SUCCEEDED");
 
+        // Run LLM-as-judge across the 2 succeeded replies on that turn!
+        long turnUserId = doneCmp.path("userMessageId").asLong();
+        JsonNode verdict = doPost("consumer", "/api/ask/conversations/" + convId + "/turns/" + turnUserId + "/judge",
+                Map.of("rubric", "Prefer concise accuracy"), 200);
+        assertThat(verdict.path("ratings").size()).isEqualTo(2);
+        assertThat(verdict.path("bestModelId").asLong()).isGreaterThan(0);
+
         // 3. Switch to JSON output -> valid schema JSON validated by backend
         var jsonEv = performSse("consumer", "/api/ask/conversations/" + convId + "/messages/stream",
                 Map.of("content", "My goal is run a 5k. I'm allergic to peanuts", "modelIds", List.of(m1), "outputFormat", "JSON"));
