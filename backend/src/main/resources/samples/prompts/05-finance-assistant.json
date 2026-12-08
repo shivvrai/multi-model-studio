@@ -14,7 +14,7 @@
       "label": "Employer",
       "type": "TEXT",
       "factKey": "employer",
-      "description": "Company or employer name",
+      "description": "Company or employer name (e.g. Acme Tech)",
       "required": false,
       "defaultValue": "Lotus Analytics Pvt Ltd"
     },

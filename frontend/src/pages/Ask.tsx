@@ -584,9 +584,9 @@ export default function Ask() {
   if (assistants.loading || models.loading) return <Spinner />;
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[260px_1fr] items-start">
+    <div className="grid grid-cols-1 gap-4 md:grid-cols-[230px_1fr] items-start">
       {/* Left Sidebar: New Chat, Temporary Chat & Past History */}
-      <aside className="rounded-[10px] border border-[var(--border)] bg-[var(--panel)] p-3 space-y-3 lg:sticky lg:top-16">
+      <aside className="rounded-[10px] border border-[var(--border)] bg-[var(--panel)] p-3 space-y-3 md:sticky md:top-16">
         <div className="flex gap-1.5">
           <Button size="sm" className="flex-1 justify-start" onClick={() => startNewChat(undefined, false)}>
             <MessageSquarePlus className="h-4 w-4" /> New chat
@@ -867,8 +867,8 @@ export default function Ask() {
           <Card>
             <CardContent className="p-5 space-y-4">
               {assistantsByCategory.length > 1 && (
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                  {(assistants.data ?? []).slice(0, 8).map((a) => {
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  {(assistants.data ?? []).slice(0, 12).map((a) => {
                     const Icon = categoryIcon(a.category);
                     const picked = selectedPrompt?.id === a.id;
                     return (
@@ -877,18 +877,18 @@ export default function Ask() {
                         type="button"
                         onClick={() => setSelectedPromptId(a.id)}
                         className={cn(
-                          "rounded-[8px] border p-3 text-left transition-colors cursor-pointer",
+                          "rounded-[8px] border p-3 text-left transition-colors cursor-pointer min-w-0",
                           picked
                             ? "border-[var(--accent)] bg-[var(--accent-soft)]"
                             : "border-[var(--border)] bg-[var(--panel-subtle)]/40 hover:bg-[var(--panel-subtle)]",
                         )}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 font-medium text-[13px] text-[var(--text)]">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
+                          <span className="inline-flex items-center gap-1.5 font-medium text-[13px] text-[var(--text)] min-w-0 truncate">
                             <Icon className="h-4 w-4 text-[var(--accent)] shrink-0" />
-                            {a.name}
+                            <span className="truncate">{a.name}</span>
                           </span>
-                          <Badge tone="neutral">{a.category || "Other"}</Badge>
+                          <Badge tone="neutral" className="shrink-0">{a.category || "Other"}</Badge>
                         </div>
                         {a.description && (
                           <div className="mt-1 text-[11.5px] text-[var(--text-muted)] line-clamp-2">{a.description}</div>
@@ -1050,7 +1050,7 @@ export default function Ask() {
                   key={`grp-${idx}`}
                   className={cn(
                     "grid gap-3",
-                    cols === 1 ? "grid-cols-1" : cols === 2 ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1 md:grid-cols-2 xl:grid-cols-3",
+                    cols === 1 ? "grid-cols-1" : cols === 2 ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1 md:grid-cols-2 xl:grid-cols-3",
                   )}
                 >
                   {block.messages.map((m) => {
@@ -1155,7 +1155,7 @@ export default function Ask() {
 
                           {/* Muted OpenRouter Footer + Rating */}
                           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2 text-[11px] font-mono text-[var(--text-muted)]">
-                            <span className="truncate">
+                            <span className="break-words">
                               {m.modelIdentifier ?? "model"} · {fmtNum(m.inputTokens ?? 0)}/{fmtNum(m.outputTokens ?? 0)}/
                               {fmtNum((m.inputTokens ?? 0) + (m.outputTokens ?? 0))} tok · {fmtUsd(m.cost ?? 0)} ·{" "}
                               {formatDuration(m.latencyMs)}

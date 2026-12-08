@@ -203,7 +203,9 @@ public class DemoAdapter implements ModelAdapter {
             if (!t.isEmpty() && pts.size() < 4) pts.add(truncate(t, 160));
         }
         if (pts.isEmpty()) pts.add(truncate(answerBody, 160));
-        out.put("confidence", 0.90 + (Math.floorMod(seed, 9) / 100.0));
+        double conf = java.math.BigDecimal.valueOf(0.90 + (Math.floorMod(seed, 9) / 100.0))
+                .setScale(2, java.math.RoundingMode.HALF_UP).doubleValue();
+        out.put("confidence", conf);
         ArrayNode used = out.putArray("used_memories");
         Matcher tagM = Pattern.compile("\\[(M|F|C)(\\d+)]").matcher(fullAnswer);
         Set<String> seen = new LinkedHashSet<>();
@@ -392,6 +394,14 @@ public class DemoAdapter implements ModelAdapter {
                     edu.ifPresent(m -> sb.append("- Connection to your background [").append(m.refId()).append("]: ").append(m.valAndOrigin()).append(" — essential when choosing IV fluids so cells neither swell nor shrink.\n"));
                     sb.append("- Compare key detail across models: ").append(r.modelIdentifier()).append(" perspective (demo mode).");
                 }
+                body = sb.toString().trim();
+            } else if (q.contains("study tip") || q.contains("study advice") || q.contains("how to study")) {
+                Optional<MemLine> edu = clear.stream().filter(m -> "EDUCATION".equalsIgnoreCase(m.type()) || "occupation".equals(m.key())).findFirst();
+                StringBuilder sb = new StringBuilder();
+                sb.append("Here are 2 practical study tips (").append(r.modelIdentifier()).append("):\n");
+                sb.append("1. Active recall in 10-minute blocks: close your notes and explain one core mechanism or drug/process out loud before checking answers.");
+                edu.ifPresent(m -> sb.append(" (Tailored for your ").append(m.valAndOrigin()).append(" [").append(m.refId()).append("])."));
+                sb.append("\n2. Spaced clinical mini-cases: pair each concept with 1 real-world scenario (e.g. why a specific intervention works) and review missed items after 48 hours.");
                 body = sb.toString().trim();
             } else {
                 StringBuilder sb = new StringBuilder();

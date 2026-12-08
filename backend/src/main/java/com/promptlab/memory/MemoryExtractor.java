@@ -148,6 +148,7 @@ public final class MemoryExtractor {
         List<String> forgetTargets = new ArrayList<>();
         Map<String, Candidate> found = new LinkedHashMap<>();
 
+        boolean messageHasFirstPerson = FIRST_PERSON.matcher(message).find();
         String[] clauses = message.split("[;\\n.]+|\\band\\b(?=(?:.*(?:\\d|prefer|live|work|study|speak|from|allergic|goal)))");
         for (String rawClause : clauses) {
             String clause = rawClause.trim();
@@ -157,6 +158,9 @@ public final class MemoryExtractor {
             if (EPHEMERAL_MOOD.matcher(lower).matches()) continue;
 
             Subject subject = detectSubject(masked);
+            if (subject == Subject.UNCLEAR && messageHasFirstPerson && clauses.length > 1) {
+                subject = Subject.SELF;
+            }
             if (subject == Subject.OTHER || subject == Subject.HYPOTHETICAL) {
                 // Record placeholder sentinel candidate so MemoryExtractionService increments skip stats cleanly
                 found.putIfAbsent("__skip_" + subject.name() + "_" + found.size(), new Candidate(

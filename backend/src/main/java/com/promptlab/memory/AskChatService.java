@@ -210,11 +210,17 @@ public class AskChatService {
                 }
             }
         }
+        // In Consumer Ask, never inject Playground dummy defaultValues into blank optional fields
+        List<PromptVariable> resolveVars = vars.stream()
+                .map(v -> !v.required() && (values.get(v.name()) == null || values.get(v.name()).isBlank())
+                        ? new PromptVariable(v.name(), v.description(), v.required(), null, v.label(), v.type(), v.options(), v.factKey())
+                        : v)
+                .toList();
         PromptService.ResolvedPrompt resolved = temp
                 ? prompts.resolve(ver == null ? "" : ver.systemInstructions(),
-                        ver == null ? "{{question}}" : ver.userTemplate(), vars, values, explicitMap)
+                        ver == null ? "{{question}}" : ver.userTemplate(), resolveVars, values, explicitMap)
                 : prompts.resolve(u, ver == null ? "" : ver.systemInstructions(),
-                        ver == null ? "{{question}}" : ver.userTemplate(), vars, values);
+                        ver == null ? "{{question}}" : ver.userTemplate(), resolveVars, values);
 
         String title = req.title() != null && !req.title().isBlank()
                 ? req.title().trim()
@@ -774,7 +780,6 @@ public class AskChatService {
                                              String userText, boolean isFirstFormMessage) {
         if (temporary || !assistantWrite || userText == null || userText.isBlank()) return false;
         if (!memoryService.isMemoryEnabled(userId)) return false;
-        if (isFirstFormMessage && !MemorySafetyFilter.containsSecret(userText)) return false;
         return MemorySafetyFilter.containsSecret(userText)
                 || MemoryExtractor.shouldRunExtractor(userText, memoryService.listMemoryKeys(), memoryService.listFinanceFields());
     }
@@ -900,8 +905,8 @@ public class AskChatService {
         if ("ASSISTANT".equals(rs.getString("role")) && content != null && content.trim().startsWith("{")) {
             try { rawJson = Jsons.read(content.trim()); } catch (Exception ignored) {}
         }
-        Short ratingVal = (Short) rs.getObject("rating");
-        Boolean ratingBool = ratingVal == null ? null : ratingVal > 0;
+        Number ratingVal = (Number) rs.getObject("rating");
+        Boolean ratingBool = ratingVal == null ? null : ratingVal.intValue() > 0;
         return new AskMessageDto(
                 rs.getLong("id"), rs.getLong("conversation_id"), rs.getString("role"),
                 (Long) rs.getObject("model_id"), rs.getString("model_display_name"),
