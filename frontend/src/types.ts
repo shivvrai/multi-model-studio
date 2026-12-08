@@ -156,6 +156,7 @@ export interface PromptVariable {
   label?: string | null;
   type?: PromptVariableType | null;
   options?: string[] | null;
+  factKey?: string | null;
 }
 
 export interface PromptVersion {
@@ -746,4 +747,113 @@ export interface AskSpend {
   percentUsed: number | null;
   percentLeft: number | null;
   state: BudgetState | null;
+}
+
+export type FinanceGroup = "INCOME" | "DEDUCTION" | "TAX" | "LOAN" | "OTHER";
+export type FinancePeriod = "MONTHLY" | "ANNUAL" | "NONE";
+
+export interface FinanceField {
+  key: string;
+  label: string;
+  group: FinanceGroup;
+  defaultPeriod: FinancePeriod;
+  synonyms: string[];
+}
+
+export interface FactValue {
+  amount: number | null;
+  currency: string | null;
+  period: FinancePeriod;
+  text: string | null;
+}
+
+export interface FactHistoryEntry {
+  id: number;
+  value: FactValue;
+  source: "FORM" | "CHAT" | "MANUAL";
+  createdAt: string;
+  status: "ACTIVE" | "SUPERSEDED" | "DELETED";
+}
+
+export interface FinanceFact {
+  id: number;
+  userId: number;
+  fieldKey: string;
+  label: string;
+  group: FinanceGroup;
+  value: FactValue;
+  source: "FORM" | "CHAT" | "MANUAL";
+  sourceMessageId: number | null;
+  quote: string | null;
+  confidence: number;
+  status: "ACTIVE" | "SUPERSEDED" | "DELETED";
+  supersedesId: number | null;
+  createdAt: string;
+  history: FactHistoryEntry[];
+}
+
+export interface FinanceConsent {
+  rememberFacts: boolean;
+  updatedAt: string | null;
+}
+
+export interface Citation {
+  refId: string;
+  kind: "FACT" | "CALCULATED";
+  label: string;
+  detail: string;
+  factId: number | null;
+  fieldKey: string | null;
+}
+
+export interface MemoryEvent {
+  type: "SAVED" | "SUGGESTED" | "SAFETY_SKIP" | "UNDONE" | "DISMISSED";
+  factId: number | null;
+  previousFactId: number | null;
+  fieldKey: string | null;
+  label: string;
+  summary: string;
+  confidence: number | null;
+  rawValue: string | null;
+  period: string | null;
+}
+
+export interface VerificationReport {
+  allVerified: boolean;
+  unverifiedNumbers: string[];
+}
+
+export interface AskMessage {
+  id: number;
+  conversationId: number;
+  role: "USER" | "ASSISTANT";
+  modelId: number | null;
+  modelDisplayName: string | null;
+  providerCode: string | null;
+  modelIdentifier: string | null;
+  content: string;
+  responseDetail: string;
+  citations: Citation[];
+  verification: VerificationReport | null;
+  memoryEvents: MemoryEvent[];
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cost: number | null;
+  latencyMs: number | null;
+  demo: boolean;
+  rawJson: any;
+  createdAt: string;
+}
+
+export interface AskConversation {
+  id: number;
+  userId: number;
+  promptId: number | null;
+  promptName: string | null;
+  modelId: number | null;
+  modelDisplayName: string | null;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: AskMessage[];
 }

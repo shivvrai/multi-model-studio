@@ -20,6 +20,7 @@ import {
   Sparkles,
   Sun,
   Users,
+  Wallet,
   Wrench,
 } from "lucide-react";
 import { useAuth } from "./auth";
@@ -44,6 +45,7 @@ import Dashboard from "./pages/Dashboard";
 import type { Role } from "./types";
 
 const Ask = lazy(() => import("./pages/Ask"));
+const FinanceProfile = lazy(() => import("./pages/FinanceProfile"));
 const Playground = lazy(() => import("./pages/Playground"));
 const Prompts = lazy(() => import("./pages/Prompts"));
 const SharedContext = lazy(() => import("./pages/SharedContext"));
@@ -82,6 +84,7 @@ interface NavItem {
 const NAV: NavItem[] = [
   { to: "/", label: "Dashboard", group: "Build", icon: LayoutDashboard, roles: NON_CONSUMER_ONLY, end: true },
   { to: "/ask", label: "Ask", group: "Build", icon: Sparkles, roles: ASK_ROLES },
+  { to: "/profile", label: "My finance profile", group: "Build", icon: Wallet, roles: ASK_ROLES },
   { to: "/playground", label: "Playground", group: "Build", icon: FlaskConical, roles: PLAYGROUND_ROLES },
   { to: "/compare", label: "Compare Chat", group: "Build", icon: Columns3, roles: COMPARE_ROLES },
   { to: "/improvements", label: "Improvements", group: "Build", icon: Wrench, roles: IMPROVEMENTS_ROLES },
@@ -100,6 +103,7 @@ const GROUPS: NavItem["group"][] = ["Build", "Observe", "Workspace"];
 function routeTitle(pathname: string): string {
   if (pathname === "/") return "Dashboard";
   if (pathname.startsWith("/ask")) return "Ask";
+  if (pathname.startsWith("/profile")) return "My finance profile";
   if (pathname.startsWith("/playground")) return "Playground";
   if (pathname.startsWith("/compare")) return "Compare Chat";
   if (pathname.startsWith("/improvements")) return "Improvements";
@@ -323,6 +327,7 @@ export default function App() {
               <Routes>
                 <Route path="/" element={consumerOnly ? <Navigate to="/ask" replace /> : <Dashboard />} />
                 <Route path="/ask" element={<Guard roles={ASK_ROLES} fallback={homePath}><Ask /></Guard>} />
+                <Route path="/profile" element={<Guard roles={ASK_ROLES} fallback={homePath}><FinanceProfile /></Guard>} />
                 <Route
                   path="/playground"
                   element={

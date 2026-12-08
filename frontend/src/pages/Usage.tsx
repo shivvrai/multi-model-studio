@@ -105,7 +105,7 @@ export default function Usage() {
               <SectionLabel>Model executions</SectionLabel>
               <div className="mt-1.5 font-mono text-[22px] font-semibold tabular-nums">{fmtNum(d.data.totals.executions)}</div>
               <div className="mt-1 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                {fmtNum(d.data.totals.playground_runs)} play · {fmtNum(d.data.totals.chat_turns)} chat · {fmtNum(d.data.totals.eval_runs)} eval · {fmtNum(d.data.totals.judge_calls)} judge · {fmtNum(d.data.failedRuns)} failed
+                {fmtNum(d.data.totals.playground_runs)} play · {fmtNum(d.data.totals.chat_turns)} chat · {fmtNum(d.data.totals.finance_ask_calls ?? 0)} ask · {fmtNum(d.data.totals.memory_extraction_calls ?? 0)} mem · {fmtNum(d.data.totals.eval_runs)} eval · {fmtNum(d.data.failedRuns)} failed
               </div>
             </Card>
             <Card className="p-4">
@@ -276,6 +276,10 @@ export default function Usage() {
                             ) : (
                               <span>compare</span>
                             )
+                          ) : r.kind === "MEMORY_EXTRACTION" ? (
+                            <span>memory extraction</span>
+                          ) : r.kind === "ASK_CHAT" ? (
+                            <Link to="/ask" className="text-[var(--accent)] hover:underline">ask chat</Link>
                           ) : (
                             r.thread_id ? (
                               <Link to={`/context/${r.thread_id}`} className="text-[var(--accent)] hover:underline">chat</Link>

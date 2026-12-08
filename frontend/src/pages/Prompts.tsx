@@ -16,7 +16,7 @@ import { TableSkeleton } from "../components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { useToast } from "../components/ui/toast";
 import { cn } from "../lib/utils";
-import type { Page, Prompt, PromptVariable, PromptVersion } from "../types";
+import type { FinanceField, Page, Prompt, PromptVariable, PromptVersion } from "../types";
 import { Badge, Empty, ErrorBox, Pager, Spinner, fmtDate, useLoad } from "../ui";
 
 interface Draft {
@@ -401,6 +401,7 @@ function Editor({
 }) {
   const { has } = useAuth();
   const { success, error: toastError } = useToast();
+  const financeFields = useLoad(() => get<FinanceField[]>("/api/finance/fields"), []);
   const [d, setD] = useState<Draft>(() => {
     if (prompt) {
       const base = toDraft(prompt);
@@ -539,6 +540,7 @@ function Editor({
             <InputFieldEditorRow
               key={i}
               variable={v}
+              financeFields={financeFields.data ?? []}
               onChange={(patch) => setVar(i, patch)}
               onRemove={() => set("variables", d.variables.filter((_, j) => j !== i))}
             />
@@ -624,10 +626,12 @@ function Editor({
 
 function InputFieldEditorRow({
   variable: v,
+  financeFields,
   onChange,
   onRemove,
 }: {
   variable: PromptVariable;
+  financeFields: FinanceField[];
   onChange: (patch: Partial<PromptVariable>) => void;
   onRemove: () => void;
 }) {
@@ -682,7 +686,7 @@ function InputFieldEditorRow({
         </Button>
       </div>
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         <Input
           placeholder="Help text shown under the field (optional)"
           aria-label="Help text"
@@ -695,6 +699,18 @@ function InputFieldEditorRow({
           value={v.defaultValue ?? ""}
           onChange={(e) => onChange({ defaultValue: e.target.value })}
         />
+        <NativeSelect
+          aria-label="Profile field link"
+          value={v.factKey ?? ""}
+          onChange={(e) => onChange({ factKey: e.target.value || null })}
+        >
+          <option value="">Profile link: None</option>
+          {financeFields.map((ff) => (
+            <option key={ff.key} value={ff.key}>
+              Profile: {ff.label} ({ff.key})
+            </option>
+          ))}
+        </NativeSelect>
       </div>
 
       {currentType === "SELECT" && (

@@ -1,24 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   AlertCircle,
+  AlertTriangle,
   Check,
-  Clock,
-  History as HistoryIcon,
+  Columns3,
   MessageSquarePlus,
-  RotateCcw,
-  Search,
+  Plus,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Square,
-  ThumbsDown,
-  ThumbsUp,
+  Trash2,
+  Undo2,
   Wallet,
+  X,
 } from "lucide-react";
-import { get, put, streamSse } from "../api";
-import CostEstimate from "../components/CostEstimate";
+import { del, get, post, put, streamSse } from "../api";
+import AnswerView from "../components/AnswerView";
 import DetailModePicker from "../components/DetailModePicker";
-import ModelPicker from "../components/ModelPicker";
-import ReadableJsonAnswer from "../components/ReadableJsonAnswer";
+import Markdown from "../components/Markdown";
 import { Alert } from "../components/ui/alert";
 import { Badge, ProviderBadge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -28,52 +30,75 @@ import { NativeSelect } from "../components/ui/select";
 import { Skeleton } from "../components/ui/skeleton";
 import { useToast } from "../components/ui/toast";
 import {
-  friendlyAskError,
-  humanizeFieldName,
-  sortAskRuns,
+  tryParseJsonOutput,
   validateAskInputs,
   variableHelp,
   variableLabel,
   variableType,
 } from "../lib/ask";
-import { cn } from "../lib/utils";
+import { cn, providerLabel } from "../lib/utils";
 import type {
+  AskConversation,
+  AskMessage,
   AskSpend,
   ConsumerPrompt,
-  Experiment,
+  FinanceConsent,
+  FinanceField,
+  MemoryEvent,
   Model,
-  Page,
   PromptVariable,
   ResponseDetail,
-  Run,
 } from "../types";
 import { Empty, ErrorBox, Spinner, fmtDate, fmtNum, fmtUsd, useLoad } from "../ui";
 
-interface AskTurn {
-  localKey: string;
-  experimentId: number | null;
-  promptId: number;
-  promptName: string;
-  category?: string | null;
-  outputFormat: "TEXT" | "JSON";
-  responseDetail?: ResponseDetail;
-  inputs: { name: string; label: string; value: string }[];
-  rawValues: Record<string, string>;
-  modelIds: number[];
-  runs: Run[];
-  streaming: boolean;
-  complete: boolean;
-}
-
-function initialValuesFor(vars: PromptVariable[]): Record<string, string> {
+function initialValuesFor(vars: PromptVariable[], prefill: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const v of vars) out[v.name] = v.defaultValue ?? "";
+  for (const v of vars) {
+    out[v.name] = prefill[v.name] ?? v.defaultValue ?? "";
+  }
   return out;
 }
 
-function formatDuration(ms: number | null): string {
+function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return "—";
   return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms}ms`;
+}
+
+/** Groups consecutive ASSISTANT replies after a USER turn together so 2-3 compare replies render side by side. */
+type ThreadBlock =
+  | { kind: "USER"; message: AskMessage }
+  | { kind: "ASSISTANT_GROUP"; messages: AskMessage[] };
+
+function groupMessages(messages: AskMessage[]): ThreadBlock[] {
+  const out: ThreadBlock[] = [];
+  for (const m of messages) {
+    if (m.role === "USER") {
+      out.push({ kind: "USER", message: m });
+    } else {
+      const last = out[out.length - 1];
+      if (last && last.kind === "ASSISTANT_GROUP") {
+        last.messages.push(m);
+      } else {
+        out.push({ kind: "ASSISTANT_GROUP", messages: [m] });
+      }
+    }
+  }
+  return out;
+}
+
+function detectMissingCatalogueFields(text: string, catalogue: FinanceField[]): FinanceField[] {
+  if (!text) return [];
+  const lower = text.toLowerCase();
+  if (!lower.includes("missing") && !lower.includes("add your") && !lower.includes("not saved") && !lower.includes("don't have")) {
+    return [];
+  }
+  const matches: FinanceField[] = [];
+  for (const f of catalogue) {
+    if (lower.includes(f.label.toLowerCase()) || lower.includes(f.key.replace(/_/g, " "))) {
+      matches.push(f);
+    }
+  }
+  return matches.slice(0, 3);
 }
 
 export default function Ask() {
@@ -81,341 +106,419 @@ export default function Ask() {
 
   const prompts = useLoad(() => get<ConsumerPrompt[]>("/api/ask/prompts"), []);
   const models = useLoad(() => get<Model[]>("/api/models"), []);
+  const fields = useLoad(() => get<FinanceField[]>("/api/finance/fields"), []);
+  const consent = useLoad(() => get<FinanceConsent>("/api/finance/consent"), []);
+  const conversations = useLoad(() => get<AskConversation[]>("/api/finance/conversations"), []);
   const spend = useLoad(() => get<AskSpend>("/api/ask/spend"), []);
-
-  const [tab, setTab] = useState<"ask" | "history">("ask");
-  const [search, setSearch] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState("ALL");
 
   const [selectedPromptId, setSelectedPromptId] = useState<number | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
+  const [prefilledKeys, setPrefilledKeys] = useState<Record<string, boolean>>({});
   const [touched, setTouched] = useState(false);
-  const [modelIds, setModelIds] = useState<number[]>([]);
-  const [detail, setDetail] = useState<ResponseDetail>("MEDIUM");
-  const [turns, setTurns] = useState<AskTurn[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [runError, setRunError] = useState<unknown>(null);
 
-  const [historySelectedId, setHistorySelectedId] = useState<number | null>(null);
-  const historyList = useLoad(
-    () => (tab === "history" ? get<Page<any>>("/api/experiments", { mine: true, size: 20 }) : Promise.resolve(null)),
-    [tab, turns.length],
-  );
-  const historyDetail = useLoad(
-    () => (tab === "history" && historySelectedId ? get<Experiment>(`/api/ask/experiments/${historySelectedId}`) : Promise.resolve(null)),
-    [tab, historySelectedId],
-  );
+  const [selectedModelId, setSelectedModelId] = useState<number | null>(null);
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareModelIds, setCompareModelIds] = useState<number[]>([]);
+  const [detail, setDetail] = useState<ResponseDetail>("MEDIUM");
+
+  const [activeConv, setActiveConv] = useState<AskConversation | null>(null);
+  const [streamingMsgs, setStreamingMsgs] = useState<Record<string, AskMessage>>({});
+  const [followUp, setFollowUp] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
 
   const abortRef = useRef<AbortController | null>(null);
-  const retryAbortRef = useRef<AbortController | null>(null);
-  const formTopRef = useRef<HTMLDivElement | null>(null);
+  const threadEndRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => () => {
-    abortRef.current?.abort();
-    retryAbortRef.current?.abort();
-  }, []);
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const usableModels = useMemo(() => (models.data ?? []).filter((m) => m.usable), [models.data]);
+  const providers = useMemo(() => [...new Set(usableModels.map((m) => m.providerCode))], [usableModels]);
 
-  const categories = useMemo(() => {
-    const set = new Set<string>();
-    for (const p of prompts.data ?? []) {
-      if (p.category?.trim()) set.add(p.category.trim());
+  // Select Finance prompt (if present) or first approved task on mount
+  useEffect(() => {
+    if (!selectedPromptId && prompts.data && prompts.data.length > 0) {
+      const preferred =
+        prompts.data.find((p) => p.category?.toLowerCase() === "finance") ?? prompts.data[0];
+      setSelectedPromptId(preferred.id);
     }
-    return ["ALL", ...Array.from(set).sort()];
-  }, [prompts.data]);
+  }, [prompts.data, selectedPromptId]);
 
-  const filteredPrompts = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return (prompts.data ?? []).filter((p) => {
-      if (categoryFilter !== "ALL" && (p.category ?? "") !== categoryFilter) return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        (p.description ?? "").toLowerCase().includes(q) ||
-        (p.category ?? "").toLowerCase().includes(q)
-      );
-    });
-  }, [prompts.data, search, categoryFilter]);
+  // Select 1 default model on mount; initialise compare selection to up to 2 usable models
+  useEffect(() => {
+    if (usableModels.length > 0) {
+      if (!selectedModelId || !usableModels.some((m) => m.id === selectedModelId)) {
+        setSelectedModelId(usableModels[0].id);
+      }
+      if (compareModelIds.length === 0) {
+        setCompareModelIds(usableModels.slice(0, Math.min(2, usableModels.length)).map((m) => m.id));
+      }
+    }
+  }, [usableModels]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const selectedPrompt = useMemo(
     () => (prompts.data ?? []).find((p) => p.id === selectedPromptId) ?? null,
     [prompts.data, selectedPromptId],
   );
 
-  // Select the first approved prompt and up to 2 default models when first landing on /ask.
+  // Load prefill whenever composing a new chat for selectedPrompt
   useEffect(() => {
-    if (!selectedPromptId && prompts.data && prompts.data.length > 0) {
-      const first = prompts.data[0];
-      setSelectedPromptId(first.id);
-      setValues(initialValuesFor(first.variables));
-      setTouched(false);
-    }
-  }, [prompts.data, selectedPromptId]);
-
-  useEffect(() => {
-    if (modelIds.length === 0 && usableModels.length > 0) {
-      setModelIds(usableModels.slice(0, Math.min(2, usableModels.length)).map((m) => m.id));
-    }
-  }, [usableModels]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const selectPrompt = (p: ConsumerPrompt) => {
-    setSelectedPromptId(p.id);
-    setValues(initialValuesFor(p.variables));
-    setTouched(false);
-    setRunError(null);
-  };
+    if (!selectedPrompt || activeConv) return;
+    let cancelled = false;
+    get<Record<string, string>>("/api/finance/form-prefill", { promptId: selectedPrompt.id })
+      .then((prefill) => {
+        if (cancelled) return;
+        const mark: Record<string, boolean> = {};
+        for (const k of Object.keys(prefill)) {
+          if (prefill[k]) mark[k] = true;
+        }
+        setPrefilledKeys(mark);
+        setValues(initialValuesFor(selectedPrompt.variables, prefill));
+        setTouched(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setPrefilledKeys({});
+        setValues(initialValuesFor(selectedPrompt.variables, {}));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPrompt?.id, activeConv]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const clientErrors = useMemo(
     () => (selectedPrompt ? validateAskInputs(selectedPrompt.variables, values) : {}),
     [selectedPrompt, values],
   );
-  const hasValidationErrors = Object.keys(clientErrors).length > 0;
 
-  const estimateBody = useMemo(() => {
-    if (!selectedPrompt || modelIds.length === 0 || hasValidationErrors) return null;
-    return {
-      promptId: selectedPrompt.id,
-      values,
-      modelIds,
-      responseDetail: detail,
-    };
-  }, [selectedPrompt, values, modelIds, hasValidationErrors, detail]);
+  function startNewChat(nextPromptId?: number) {
+    abortRef.current?.abort();
+    setBusy(false);
+    setStreamingMsgs({});
+    setActiveConv(null);
+    setError(null);
+    setTouched(false);
+    if (nextPromptId !== undefined) setSelectedPromptId(nextPromptId);
+  }
 
-  async function submitAsk(override?: {
-    prompt?: ConsumerPrompt;
-    customValues?: Record<string, string>;
-    customModels?: number[];
-  }) {
-    const prompt = override?.prompt ?? selectedPrompt;
-    const rawValues = override?.customValues ?? values;
-    const selectedModels = override?.customModels ?? modelIds;
-    if (!prompt) return;
-
-    setTouched(true);
-    const errors = validateAskInputs(prompt.variables, rawValues);
-    if (Object.keys(errors).length > 0) {
-      toastError("Please fix the highlighted fields");
-      return;
+  async function openConversation(convId: number) {
+    abortRef.current?.abort();
+    setBusy(false);
+    setStreamingMsgs({});
+    setError(null);
+    try {
+      const conv = await get<AskConversation>(`/api/finance/conversations/${convId}`);
+      setActiveConv(conv);
+      if (conv.promptId) setSelectedPromptId(conv.promptId);
+      if (conv.modelId) setSelectedModelId(conv.modelId);
+    } catch (e) {
+      toastError((e as Error).message);
     }
-    if (selectedModels.length === 0) {
+  }
+
+  async function removeConversation(convId: number) {
+    try {
+      await del(`/api/finance/conversations/${convId}`);
+      if (activeConv?.id === convId) startNewChat();
+      await conversations.reload();
+      success("Conversation deleted");
+    } catch (e) {
+      toastError((e as Error).message);
+    }
+  }
+
+  async function toggleConsent() {
+    if (!consent.data) return;
+    try {
+      const next = await put<FinanceConsent>("/api/finance/consent", {
+        rememberFacts: !consent.data.rememberFacts,
+      });
+      consent.setData(next);
+      success(next.rememberFacts ? "Will remember finance details you share" : "Paused remembering details");
+    } catch (e) {
+      toastError((e as Error).message);
+    }
+  }
+
+  async function pollAsyncMemory(convId: number, messageId: number) {
+    for (let i = 0; i < 10; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      try {
+        const res = await get<{ message: AskMessage; extractionPending: boolean }>(
+          `/api/finance/conversations/${convId}/messages/${messageId}`,
+        );
+        if (!res.extractionPending || res.message.memoryEvents.length > 0) {
+          setActiveConv((prev) =>
+            prev && prev.id === convId
+              ? {
+                  ...prev,
+                  messages: prev.messages.map((m) => (m.id === messageId ? res.message : m)),
+                }
+              : prev,
+          );
+          if (!res.extractionPending) break;
+        }
+      } catch {
+        break;
+      }
+    }
+  }
+
+  async function streamSingleOrCompare(convId: number, payload: { content?: string; replyToLast?: boolean }) {
+    const chosenIds = compareMode
+      ? compareModelIds
+      : selectedModelId
+        ? [selectedModelId]
+        : [];
+    if (chosenIds.length === 0) {
       toastError("Select at least one model");
-      return;
-    }
-    if (selectedModels.length > 6) {
-      toastError("Select at most 6 models");
       return;
     }
 
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
-
-    const turnKey = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const snapshotInputs = prompt.variables.map((v) => ({
-      name: v.name,
-      label: variableLabel(v),
-      value: (rawValues[v.name] ?? "").trim(),
-    }));
-
-    const placeholderTurn: AskTurn = {
-      localKey: turnKey,
-      experimentId: null,
-      promptId: prompt.id,
-      promptName: prompt.name,
-      category: prompt.category,
-      outputFormat: prompt.outputFormat,
-      responseDetail: detail,
-      inputs: snapshotInputs.filter((i) => i.value !== ""),
-      rawValues: { ...rawValues },
-      modelIds: [...selectedModels],
-      runs: [],
-      streaming: true,
-      complete: false,
-    };
-
-    setTurns((prev) => [...prev, placeholderTurn]);
     setBusy(true);
-    setRunError(null);
+    setError(null);
 
+    // Prepare temporary streaming bubbles keyed by modelId
+    const nowIso = new Date().toISOString();
+    const initialMap: Record<string, AskMessage> = {};
+    for (const mid of chosenIds) {
+      const m = usableModels.find((x) => x.id === mid);
+      initialMap[String(mid)] = {
+        id: -mid,
+        conversationId: convId,
+        role: "ASSISTANT",
+        modelId: mid,
+        modelDisplayName: m?.displayName ?? "Model",
+        providerCode: m?.providerCode ?? null,
+        modelIdentifier: m?.modelIdentifier ?? null,
+        content: "",
+        responseDetail: detail,
+        citations: [],
+        verification: null,
+        memoryEvents: [],
+        inputTokens: null,
+        outputTokens: null,
+        cost: null,
+        latencyMs: null,
+        demo: false,
+        rawJson: null,
+        createdAt: nowIso,
+      };
+    }
+    setStreamingMsgs(initialMap);
+
+    let pollTarget = null as { convId: number; msgId: number } | null;
     try {
-      await streamSse<any>(
-        "/api/experiments/stream",
-        { promptId: prompt.id, values: rawValues, modelIds: selectedModels, responseDetail: detail },
-        {
-          signal: ac.signal,
-          onEvent: (ev) => {
-            if (ev.type === "init" && ev.experiment) {
-              const exp = ev.experiment as Experiment;
-              setTurns((prev) =>
-                prev.map((t) =>
-                  t.localKey === turnKey
-                    ? {
-                        ...t,
-                        experimentId: exp.id,
-                        outputFormat: exp.outputFormat,
-                        runs: exp.runs.map((r) => ({ ...r, status: "RUNNING", streaming: true, responseText: "" })),
-                      }
-                    : t,
-                ),
-              );
-            } else if (ev.type === "delta" && ev.runId) {
-              setTurns((prev) =>
-                prev.map((t) =>
-                  t.localKey === turnKey
-                    ? {
-                        ...t,
-                        runs: t.runs.map((r) =>
-                          r.id === ev.runId
-                            ? {
-                                ...r,
-                                status: "RUNNING",
-                                streaming: true,
-                                responseText: (r.responseText ?? "") + (ev.text ?? ""),
-                                ttftMs: ev.ttftMs ?? r.ttftMs,
-                              }
-                            : r,
-                        ),
-                      }
-                    : t,
-                ),
-              );
-            } else if ((ev.type === "done" || ev.type === "error") && ev.run) {
-              const finished: Run = { ...ev.run, streaming: false, ttftMs: ev.ttftMs ?? ev.run.ttftMs };
-              setTurns((prev) =>
-                prev.map((t) => {
-                  if (t.localKey !== turnKey) return t;
-                  const nextRuns = t.runs.map((r) => (r.id === finished.id ? finished : r));
-                  const complete = nextRuns.every((r) => r.status !== "PENDING" && r.status !== "RUNNING");
-                  return { ...t, runs: nextRuns, complete, streaming: !complete };
-                }),
-              );
-            } else if (ev.type === "complete") {
-              setTurns((prev) =>
-                prev.map((t) => (t.localKey === turnKey ? { ...t, complete: true, streaming: false } : t)),
-              );
-            }
+      if (compareMode && chosenIds.length > 1) {
+        await streamSse<any>(
+          `/api/finance/conversations/${convId}/compare/stream`,
+          { modelIds: chosenIds, ...payload, responseDetail: detail },
+          {
+            signal: ac.signal,
+            onEvent: (ev) => {
+              if (ev.type === "delta" && ev.modelId) {
+                const key = String(ev.modelId);
+                setStreamingMsgs((prev) =>
+                  prev[key] ? { ...prev, [key]: { ...prev[key], content: prev[key].content + (ev.delta ?? "") } } : prev,
+                );
+              } else if (ev.type === "model_done" && ev.message) {
+                const msg = ev.message as AskMessage;
+                setStreamingMsgs((prev) => {
+                  const copy = { ...prev };
+                  delete copy[String(ev.modelId)];
+                  return copy;
+                });
+                setActiveConv((prev) =>
+                  prev && prev.id === convId ? { ...prev, messages: [...prev.messages, msg] } : prev,
+                );
+              } else if (ev.type === "model_error" && ev.modelId) {
+                setStreamingMsgs((prev) => {
+                  const copy = { ...prev };
+                  delete copy[String(ev.modelId)];
+                  return copy;
+                });
+                toastError(ev.message ?? "Model error");
+              } else if (ev.type === "all_done") {
+                if (ev.extractionPending && ev.primaryMessageId) {
+                  pollTarget = { convId, msgId: ev.primaryMessageId };
+                }
+                if (ev.spend) spend.setData(ev.spend);
+              } else if (ev.type === "error") {
+                setError(new Error(ev.message ?? "Streaming failed"));
+              }
+            },
           },
-        },
-      );
-      spend.reload();
+        );
+      } else {
+        const modelId = chosenIds[0];
+        await streamSse<any>(
+          `/api/finance/conversations/${convId}/messages/stream`,
+          { modelId, ...payload, responseDetail: detail },
+          {
+            signal: ac.signal,
+            onEvent: (ev) => {
+              if (ev.type === "delta" && ev.modelId) {
+                const key = String(ev.modelId);
+                setStreamingMsgs((prev) =>
+                  prev[key] ? { ...prev, [key]: { ...prev[key], content: prev[key].content + (ev.delta ?? "") } } : prev,
+                );
+              } else if (ev.type === "done" && ev.message) {
+                const msg = ev.message as AskMessage;
+                setStreamingMsgs({});
+                setActiveConv((prev) =>
+                  prev && prev.id === convId ? { ...prev, messages: [...prev.messages, msg] } : prev,
+                );
+                if (ev.extractionPending) {
+                  pollTarget = { convId, msgId: msg.id };
+                }
+                if (ev.spend) spend.setData(ev.spend);
+              } else if (ev.type === "error") {
+                setError(new Error(ev.message ?? "Streaming failed"));
+              }
+            },
+          },
+        );
+      }
+      await conversations.reload();
+      await spend.reload();
+      if (pollTarget) {
+        pollAsyncMemory(pollTarget.convId, pollTarget.msgId);
+      }
     } catch (e) {
       if ((e as Error)?.name === "AbortError") {
-        info("Stopped streaming answers");
+        info("Stopped response");
       } else {
-        setRunError(e);
-        toastError("Could not complete request");
-        setTurns((prev) => prev.filter((t) => t.localKey !== turnKey || t.experimentId !== null));
+        setError(e);
+        toastError((e as Error).message || "Could not get answer");
       }
-      setTurns((prev) =>
-        prev.map((t) => (t.localKey === turnKey ? { ...t, complete: true, streaming: false } : t)),
-      );
     } finally {
-      if (abortRef.current === ac) abortRef.current = null;
+      setStreamingMsgs({});
       setBusy(false);
+      if (abortRef.current === ac) abortRef.current = null;
+      setTimeout(() => threadEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }), 80);
     }
   }
 
-  async function retryRun(turnKey: string | null, oldRunId: number) {
-    retryAbortRef.current?.abort();
-    const ac = new AbortController();
-    retryAbortRef.current = ac;
-    let spawnedRunId: number | null = null;
+  async function handleStartSubmit() {
+    if (!selectedPrompt) return;
+    setTouched(true);
+    const errs = validateAskInputs(selectedPrompt.variables, values);
+    if (Object.keys(errs).length > 0) {
+      toastError("Please fix the highlighted form fields");
+      return;
+    }
+    const modelId = compareMode ? compareModelIds[0] ?? selectedModelId : selectedModelId;
+    if (!modelId) {
+      toastError("Select a model");
+      return;
+    }
 
-    const patchRuns = (fn: (runs: Run[]) => Run[]) => {
-      if (turnKey) {
-        setTurns((prev) =>
-          prev.map((t) => {
-            if (t.localKey !== turnKey) return t;
-            const runs = fn(t.runs);
-            return { ...t, runs, complete: runs.every((r) => r.status !== "PENDING" && r.status !== "RUNNING") };
-          }),
-        );
-      } else if (historyDetail.data) {
-        const runs = fn(historyDetail.data.runs);
-        historyDetail.setData({
-          ...historyDetail.data,
-          runs,
-          complete: runs.every((r) => r.status !== "PENDING" && r.status !== "RUNNING"),
-        });
-      }
-    };
-
+    setBusy(true);
+    setError(null);
     try {
-      await streamSse<any>(`/api/runs/${oldRunId}/retry/stream`, undefined, {
-        signal: ac.signal,
-        onEvent: (ev) => {
-          if (ev.type === "init" && ev.run) {
-            const newRun: Run = { ...ev.run, status: "RUNNING", streaming: true, responseText: "" };
-            spawnedRunId = newRun.id;
-            info("Retrying model", newRun.modelDisplayName);
-            patchRuns((runs) =>
-              runs.map((r) => (r.id === oldRunId ? { ...r, superseded: true } : r)).concat(newRun),
-            );
-          } else if (ev.type === "delta" && (spawnedRunId !== null || ev.runId)) {
-            const targetId = spawnedRunId ?? ev.runId;
-            patchRuns((runs) =>
-              runs.map((r) =>
-                r.id === targetId
-                  ? { ...r, status: "RUNNING", streaming: true, responseText: (r.responseText ?? "") + (ev.text ?? "") }
-                  : r,
-              ),
-            );
-          } else if ((ev.type === "done" || ev.type === "error") && ev.run) {
-            const finished: Run = { ...ev.run, streaming: false };
-            patchRuns((runs) => runs.map((r) => (r.id === finished.id ? finished : r)));
-          }
+      const startRes = await post<{ conversation: AskConversation; savedFormEvents: MemoryEvent[] }>(
+        "/api/finance/conversations",
+        {
+          promptId: selectedPrompt.id,
+          modelId,
+          values,
+          responseDetail: detail,
         },
-      });
-      spend.reload();
-    } catch (e) {
-      if ((e as Error)?.name !== "AbortError") toastError("Retry failed");
-    }
-  }
-
-  async function submitRating(
-    turnKey: string | null,
-    runId: number,
-    rating: 1 | -1 | 0,
-    comment: string | null,
-  ) {
-    try {
-      const updated = await put<Run>(`/api/runs/${runId}/rating`, { rating, comment });
-      if (turnKey) {
-        setTurns((prev) =>
-          prev.map((t) =>
-            t.localKey === turnKey
-              ? { ...t, runs: t.runs.map((r) => (r.id === runId ? { ...r, myVote: updated.myVote, myComment: updated.myComment } : r)) }
-              : t,
-          ),
-        );
-      } else if (historyDetail.data) {
-        historyDetail.setData({
-          ...historyDetail.data,
-          runs: historyDetail.data.runs.map((r) =>
-            r.id === runId ? { ...r, myVote: updated.myVote, myComment: updated.myComment } : r,
-          ),
-        });
+      );
+      if (startRes.savedFormEvents.length > 0) {
+        success(`Saved ${startRes.savedFormEvents.length} detail${startRes.savedFormEvents.length > 1 ? "s" : ""} to profile`);
       }
-      if (rating === 1) success("Thanks for the rating");
-      else if (rating === -1) success("Feedback sent to prompt authors");
-    } catch {
-      toastError("Could not save feedback");
+      setActiveConv(startRes.conversation);
+      await streamSingleOrCompare(startRes.conversation.id, { replyToLast: true });
+    } catch (e) {
+      setBusy(false);
+      setError(e);
+      toastError((e as Error).message || "Failed to start conversation");
     }
   }
 
-  function handleAskAgain(t: AskTurn) {
-    const match = (prompts.data ?? []).find((p) => p.id === t.promptId);
-    if (match) {
-      setSelectedPromptId(match.id);
-      setValues({ ...initialValuesFor(match.variables), ...t.rawValues });
-    }
-    setModelIds(t.modelIds);
-    if (t.responseDetail) setDetail(t.responseDetail);
-    setTouched(false);
-    setTab("ask");
-    formTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  async function handleSendFollowUp(textOverride?: string) {
+    if (!activeConv || busy) return;
+    const text = (textOverride ?? followUp).trim();
+    if (!text) return;
+    if (!textOverride) setFollowUp("");
+
+    const tempUser: AskMessage = {
+      id: -Date.now(),
+      conversationId: activeConv.id,
+      role: "USER",
+      modelId: null,
+      modelDisplayName: null,
+      providerCode: null,
+      modelIdentifier: null,
+      content: text,
+      responseDetail: detail,
+      citations: [],
+      verification: null,
+      memoryEvents: [],
+      inputTokens: null,
+      outputTokens: null,
+      cost: null,
+      latencyMs: null,
+      demo: false,
+      rawJson: null,
+      createdAt: new Date().toISOString(),
+    };
+    setActiveConv((prev) => (prev ? { ...prev, messages: [...prev.messages, tempUser] } : prev));
+    await streamSingleOrCompare(activeConv.id, { content: text });
   }
+
+  async function handleUndoMemory(convId: number, factId: number) {
+    try {
+      await post(`/api/finance/facts/${factId}/undo`, {});
+      const fresh = await get<AskConversation>(`/api/finance/conversations/${convId}`);
+      setActiveConv(fresh);
+      info("Reverted saved detail");
+    } catch (e) {
+      toastError((e as Error).message);
+    }
+  }
+
+  async function handleConfirmSuggestion(convId: number, messageId: number, ev: MemoryEvent) {
+    if (!ev.fieldKey || !ev.rawValue) return;
+    try {
+      await post("/api/finance/facts/confirm-suggestion", {
+        messageId,
+        fieldKey: ev.fieldKey,
+        rawValue: ev.rawValue,
+        period: ev.period,
+      });
+      const fresh = await get<AskConversation>(`/api/finance/conversations/${convId}`);
+      setActiveConv(fresh);
+      success(`Saved ${ev.label}`);
+    } catch (e) {
+      toastError((e as Error).message);
+    }
+  }
+
+  async function handleDismissSuggestion(convId: number, messageId: number, ev: MemoryEvent) {
+    if (!ev.fieldKey) return;
+    try {
+      await post("/api/finance/facts/dismiss-suggestion", { messageId, fieldKey: ev.fieldKey });
+      const fresh = await get<AskConversation>(`/api/finance/conversations/${convId}`);
+      setActiveConv(fresh);
+    } catch (e) {
+      toastError((e as Error).message);
+    }
+  }
+
+  const toggleCompareModel = (id: number) => {
+    setCompareModelIds((prev) => {
+      if (prev.includes(id)) {
+        return prev.length > 1 ? prev.filter((x) => x !== id) : prev;
+      }
+      if (prev.length >= 3) return prev;
+      return [...prev, id];
+    });
+  };
 
   if (prompts.loading || models.loading) {
     return (
@@ -427,280 +530,285 @@ export default function Ask() {
     );
   }
 
+  const combinedMessages: AskMessage[] = [
+    ...(activeConv?.messages ?? []),
+    ...Object.values(streamingMsgs),
+  ];
+  const threadBlocks = groupMessages(combinedMessages);
+
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
-      {/* Header + Mode switcher */}
+    <div className="mx-auto max-w-6xl space-y-4">
+      {/* Header + Consent */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-[24px] font-semibold m-0">
             <Sparkles className="h-5 w-5 text-[var(--accent)]" />
             Ask
           </h1>
-          <p className="mt-1 text-[13px] text-[var(--text-muted)]">
-            Choose an approved assistant, enter your details, and compare clear answers across AI models.
+          <p className="mt-0.5 text-[13px] text-[var(--text-muted)]">
+            Grounded answers built from your private finance profile across every task and chat.
           </p>
         </div>
 
-        <div className="inline-flex rounded-[8px] border border-[var(--border)] bg-[var(--panel)] p-1">
-          <button
-            type="button"
-            onClick={() => setTab("ask")}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[13px] font-medium border-0 cursor-pointer transition-colors",
-              tab === "ask"
-                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                : "bg-transparent text-[var(--text-muted)] hover:text-[var(--text)]",
-            )}
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-2 rounded-[8px] border border-[var(--border)] bg-[var(--panel)] px-3 py-1.5 text-[12.5px] cursor-pointer select-none">
+            <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span>Remember finance details I share</span>
+            <input
+              type="checkbox"
+              aria-label="Remember finance details I share"
+              checked={consent.data?.rememberFacts ?? true}
+              onChange={toggleConsent}
+              className="h-3.5 w-3.5 accent-[var(--accent)]"
+            />
+          </label>
+          <Link
+            to="/profile"
+            className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border)] bg-[var(--panel)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--text)] hover:border-[var(--border-strong)] no-underline"
           >
-            <MessageSquarePlus className="h-3.5 w-3.5" />
-            Ask
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("history")}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[13px] font-medium border-0 cursor-pointer transition-colors",
-              tab === "history"
-                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                : "bg-transparent text-[var(--text-muted)] hover:text-[var(--text)]",
-            )}
-          >
-            <HistoryIcon className="h-3.5 w-3.5" />
-            My history
-          </button>
+            <Wallet className="h-3.5 w-3.5 text-[var(--accent)]" />
+            My finance profile
+          </Link>
         </div>
       </div>
 
-      {/* Top Spend Panel */}
-      <SpendPanel spend={spend.data} error={spend.error} />
-
-      <ErrorBox error={prompts.error || models.error || runError} />
-
-      {tab === "history" ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[320px_1fr]">
-          <Card className="overflow-hidden">
-            <CardHeader className="border-b border-[var(--border)] pb-3">
-              <CardTitle>Your past runs</CardTitle>
-            </CardHeader>
-            <div className="max-h-[560px] overflow-y-auto p-2 space-y-1">
-              {historyList.loading && !historyList.data && (
-                <div className="p-4 flex justify-center"><Spinner /></div>
-              )}
-              {historyList.data && historyList.data.items.length === 0 && (
-                <Empty>You haven&apos;t asked anything yet.</Empty>
-              )}
-              {historyList.data?.items.map((item: any) => {
-                const active = historySelectedId === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setHistorySelectedId(item.id)}
-                    className={cn(
-                      "w-full rounded-[8px] border px-3 py-2.5 text-left transition-colors cursor-pointer bg-transparent",
-                      active
-                        ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                        : "border-transparent hover:bg-[var(--panel-subtle)]",
-                    )}
-                  >
-                    <div className="truncate text-[13px] font-medium text-[var(--text)]">
-                      {item.promptName || item.title}
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                      <span>{item.succeeded}/{item.runCount} ok</span>
-                      <span>·</span>
-                      <span>{fmtUsd(item.totalCost)}</span>
-                      <span>·</span>
-                      <span>{fmtDate(item.createdAt)}</span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </Card>
-
-          <div className="min-w-0">
-            {!historySelectedId ? (
-              <Card>
-                <CardContent className="py-12 text-center text-[13px] text-[var(--text-muted)]">
-                  Select a past request on the left to inspect its question and readable answers.
-                </CardContent>
-              </Card>
-            ) : historyDetail.loading ? (
-              <Card><CardContent className="py-10 flex justify-center"><Spinner /></CardContent></Card>
-            ) : historyDetail.error ? (
-              <ErrorBox error={historyDetail.error} />
-            ) : historyDetail.data ? (
-              <TurnView
-                turn={{
-                  localKey: `hist-${historyDetail.data.id}`,
-                  experimentId: historyDetail.data.id,
-                  promptId: historyDetail.data.promptId ?? 0,
-                  promptName: historyDetail.data.promptName || historyDetail.data.title,
-                  category: prompts.data?.find((p) => p.id === historyDetail.data?.promptId)?.category,
-                  outputFormat: historyDetail.data.outputFormat,
-                  inputs: Object.entries(historyDetail.data.variableValues ?? {}).map(([k, val]) => {
-                    const matchedPrompt = prompts.data?.find((p) => p.id === historyDetail.data?.promptId);
-                    const matchedVar = matchedPrompt?.variables.find((v) => v.name === k);
-                    return {
-                      name: k,
-                      label: matchedVar ? variableLabel(matchedVar) : humanizeFieldName(k),
-                      value: String(val),
-                    };
-                  }),
-                  rawValues: Object.fromEntries(
-                    Object.entries(historyDetail.data.variableValues ?? {}).map(([k, v]) => [k, String(v)]),
-                  ),
-                  modelIds: historyDetail.data.runs.filter((r) => !r.superseded).map((r) => r.modelId),
-                  runs: historyDetail.data.runs,
-                  streaming: false,
-                  complete: historyDetail.data.complete,
+      {/* Top Controls Bar: Task + Model / Compare + Detail Mode */}
+      <Card>
+        <CardContent className="py-3 space-y-3">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-[1.2fr_1fr_auto] md:items-end">
+            <div>
+              <Label htmlFor="ask-task">Task</Label>
+              <NativeSelect
+                id="ask-task"
+                aria-label="Task"
+                disabled={busy}
+                value={selectedPromptId ?? ""}
+                onChange={(e) => {
+                  const nextId = Number(e.target.value);
+                  if (activeConv) startNewChat(nextId);
+                  else setSelectedPromptId(nextId);
                 }}
-                onRetry={(runId) => retryRun(null, runId)}
-                onRate={(runId, vote, comment) => submitRating(null, runId, vote, comment)}
-              />
-            ) : null}
-          </div>
-        </div>
-      ) : (
-        <div className="space-y-6">
-          {/* Conversation thread so earlier runs stay visible when Ask again is used */}
-          {turns.length > 0 && (
-            <div className="space-y-6">
-              {turns.map((turn, idx) => (
-                <TurnView
-                  key={turn.localKey}
-                  turn={turn}
-                  index={idx + 1}
-                  onAskAgain={() => handleAskAgain(turn)}
-                  onCancelStream={() => abortRef.current?.abort()}
-                  onRetry={(runId) => retryRun(turn.localKey, runId)}
-                  onRate={(runId, vote, comment) => submitRating(turn.localKey, runId, vote, comment)}
-                />
-              ))}
+              >
+                {(prompts.data ?? []).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.category ? `[${p.category}] ` : ""}{p.name}
+                  </option>
+                ))}
+              </NativeSelect>
             </div>
-          )}
 
-          {/* Request composer */}
-          <div ref={formTopRef} className="space-y-4">
-            {/* Step 1: Approved Prompt Picker */}
-            <Card>
-              <CardHeader className="border-b border-[var(--border)] pb-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <CardTitle>1. Pick what you need help with</CardTitle>
-                  <div className="relative w-full sm:w-64">
-                    <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    <Input
-                      aria-label="Search approved prompts"
-                      placeholder="Search tasks…"
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      className="pl-8"
-                    />
-                  </div>
-                </div>
-                {categories.length > 2 && (
-                  <div className="mt-2.5 flex flex-wrap gap-1.5">
-                    {categories.map((cat) => (
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <Label htmlFor="ask-model" className="mb-0">Model</Label>
+                <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={compareMode}
+                    disabled={busy || usableModels.length < 2}
+                    onChange={(e) => setCompareMode(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[var(--accent)]"
+                  />
+                  <Columns3 className="h-3 w-3" />
+                  <span>Compare 2–3 models</span>
+                </label>
+              </div>
+              {!compareMode ? (
+                <NativeSelect
+                  id="ask-model"
+                  aria-label="Model"
+                  disabled={busy}
+                  value={selectedModelId ?? ""}
+                  onChange={(e) => setSelectedModelId(Number(e.target.value))}
+                >
+                  {providers.map((p) => (
+                    <optgroup key={p} label={providerLabel(p)}>
+                      {usableModels
+                        .filter((m) => m.providerCode === p)
+                        .map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.displayName}
+                          </option>
+                        ))}
+                    </optgroup>
+                  ))}
+                </NativeSelect>
+              ) : (
+                <div className="flex flex-wrap gap-1.5 rounded-[8px] border border-[var(--border)] bg-[var(--panel-subtle)]/50 p-1.5">
+                  {usableModels.map((m) => {
+                    const checked = compareModelIds.includes(m.id);
+                    const atMax = !checked && compareModelIds.length >= 3;
+                    return (
                       <button
-                        key={cat}
+                        key={m.id}
                         type="button"
-                        onClick={() => setCategoryFilter(cat)}
+                        disabled={busy || atMax}
+                        onClick={() => toggleCompareModel(m.id)}
                         className={cn(
-                          "rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium cursor-pointer transition-colors",
-                          categoryFilter === cat
-                            ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "border-[var(--border)] bg-transparent text-[var(--text-muted)] hover:text-[var(--text)]",
+                          "inline-flex items-center gap-1 rounded-[6px] border px-2 py-1 text-[11.5px] cursor-pointer transition-colors",
+                          checked
+                            ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text)] font-medium"
+                            : "border-[var(--border)] bg-[var(--panel)] text-[var(--text-muted)]",
+                          atMax && "opacity-45 cursor-not-allowed",
                         )}
                       >
-                        {cat === "ALL" ? "All categories" : cat}
+                        {checked && <Check className="h-3 w-3 text-[var(--accent)]" />}
+                        <span>{m.displayName}</span>
                       </button>
-                    ))}
-                  </div>
-                )}
-              </CardHeader>
-              <CardContent>
-                {filteredPrompts.length === 0 ? (
-                  <Empty>No approved assistants match your search.</Empty>
-                ) : (
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                    {filteredPrompts.map((p) => {
-                      const active = p.id === selectedPromptId;
-                      return (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => selectPrompt(p)}
-                          className={cn(
-                            "flex flex-col items-start justify-between gap-2 rounded-[10px] border p-3.5 text-left transition-all cursor-pointer",
-                            active
-                              ? "border-[var(--accent)] bg-[var(--accent-soft)] shadow-sm"
-                              : "border-[var(--border)] bg-[var(--panel)] hover:border-[var(--border-strong)]",
-                          )}
-                        >
-                          <div className="w-full space-y-1.5">
-                            <div className="flex items-start justify-between gap-2">
-                              <span className="font-semibold text-[13.5px] text-[var(--text)]">{p.name}</span>
-                              {active && <Check className="h-4 w-4 shrink-0 text-[var(--accent)]" />}
-                            </div>
-                            {p.category && (
-                              <Badge tone="neutral">{p.category}</Badge>
-                            )}
-                            {p.description && (
-                              <p className="m-0 text-[12px] leading-snug text-[var(--text-muted)] line-clamp-3">
-                                {p.description}
-                              </p>
-                            )}
-                          </div>
-                          <div className="text-[11px] text-[var(--text-muted)]">
-                            {p.outputFormat === "JSON" ? "Structured answer" : "Written answer"} · {p.variables.length} field{p.variables.length === 1 ? "" : "s"}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
-            {/* Step 2 & 3: Input Form + Model Choice side by side */}
-            {selectedPrompt && (
-              <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[1.2fr_0.9fr]">
-                <Card>
-                  <CardHeader className="border-b border-[var(--border)] pb-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <CardTitle>2. Enter details — {selectedPrompt.name}</CardTitle>
-                      {selectedPrompt.category && <Badge tone="accent">{selectedPrompt.category}</Badge>}
+            <div className="min-w-[230px]">
+              <DetailModePicker
+                value={detail}
+                onChange={setDetail}
+                format={selectedPrompt?.outputFormat ?? "TEXT"}
+                disabled={busy}
+              />
+            </div>
+          </div>
+
+          {spend.data && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2 text-[12px] text-[var(--text-muted)]">
+              <div className="flex items-center gap-2">
+                <Wallet className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>
+                  This month: <strong className="font-mono text-[var(--text)]">{fmtUsd(spend.data.spentUsd)}</strong>
+                  {spend.data.budgetLimitUsd !== null && (
+                    <> of <strong className="font-mono text-[var(--text)]">{fmtUsd(spend.data.budgetLimitUsd)}</strong> budget</>
+                  )}
+                </span>
+                {spend.data.state === "WARNING" && <Badge tone="warning">Near limit</Badge>}
+                {spend.data.state === "EXCEEDED" && <Badge tone="error">Over limit</Badge>}
+              </div>
+              <span className="font-mono tabular-nums">
+                {fmtNum(spend.data.totalTokens)} tok {spend.data.countsDemoSpend ? "· demo mode" : ""}
+              </span>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <ErrorBox error={prompts.error || models.error || conversations.error || error} />
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[260px_1fr] items-start">
+        {/* Past Chats Sidebar */}
+        <Card className="overflow-hidden">
+          <div className="border-b border-[var(--border)] p-3">
+            <Button type="button" className="w-full" onClick={() => startNewChat()}>
+              <MessageSquarePlus className="h-3.5 w-3.5" />
+              New chat
+            </Button>
+          </div>
+          <div className="max-h-[540px] overflow-y-auto p-2 space-y-1">
+            {conversations.loading && !conversations.data && (
+              <div className="p-4 flex justify-center"><Spinner /></div>
+            )}
+            {conversations.data && conversations.data.length === 0 && (
+              <div className="px-3 py-5 text-center text-[12px] text-[var(--text-muted)]">
+                No past chats yet. Start one on the right.
+              </div>
+            )}
+            {conversations.data?.map((c) => {
+              const isCurrent = activeConv?.id === c.id;
+              return (
+                <div
+                  key={c.id}
+                  className={cn(
+                    "group flex items-center justify-between gap-1 rounded-[8px] border px-2.5 py-2 transition-colors",
+                    isCurrent
+                      ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                      : "border-transparent hover:bg-[var(--panel-subtle)]",
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => openConversation(c.id)}
+                    className="min-w-0 flex-1 text-left bg-transparent border-0 p-0 cursor-pointer"
+                  >
+                    <div className="truncate text-[12.5px] font-medium text-[var(--text)]">{c.title}</div>
+                    <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] truncate">
+                      {c.promptName && <span className="truncate">{c.promptName}</span>}
+                      <span>·</span>
+                      <span>{fmtDate(c.updatedAt)}</span>
                     </div>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    {selectedPrompt.variables.length === 0 ? (
-                      <div className="text-[13px] text-[var(--text-muted)]">
-                        No inputs needed — pick models on the right and click Get answers.
-                      </div>
-                    ) : (
-                      selectedPrompt.variables.map((v) => {
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${c.title}`}
+                    onClick={() => removeConversation(c.id)}
+                    className="opacity-0 group-hover:opacity-100 rounded p-1 text-[var(--text-muted)] hover:text-[var(--error)] bg-transparent border-0 cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+
+        {/* Main Panel: Form Card first, then Chat Thread */}
+        <div className="min-w-0 space-y-4">
+          {!activeConv ? (
+            !selectedPrompt ? (
+              <Card>
+                <CardContent className="py-10">
+                  <Empty>No approved assistants are published yet.</Empty>
+                </CardContent>
+              </Card>
+            ) : (
+              <Card>
+                <CardHeader className="border-b border-[var(--border)] pb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <CardTitle>{selectedPrompt.name}</CardTitle>
+                      {selectedPrompt.description && (
+                        <p className="mt-1 text-[12.5px] text-[var(--text-muted)] m-0">{selectedPrompt.description}</p>
+                      )}
+                    </div>
+                    {selectedPrompt.category && <Badge tone="accent">{selectedPrompt.category}</Badge>}
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-4 pt-4">
+                  {selectedPrompt.variables.length === 0 ? (
+                    <div className="text-[13px] text-[var(--text-muted)]">
+                      No form details needed — start chatting right away.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      {selectedPrompt.variables.map((v) => {
                         const fieldId = `ask-field-${selectedPrompt.id}-${v.name}`;
                         const label = variableLabel(v);
                         const help = variableHelp(v);
                         const type = variableType(v);
                         const val = values[v.name] ?? "";
                         const err = touched ? clientErrors[v.name] : undefined;
+                        const spanFull = type === "LONG_TEXT" || selectedPrompt.variables.length === 1;
 
                         return (
-                          <div key={v.name} className="space-y-1.5">
-                            <Label htmlFor={fieldId}>
-                              <span>{label}</span>
-                              {v.required && <span className="ml-1 text-[var(--error)]">*</span>}
-                              {!v.required && (
-                                <span className="ml-1.5 text-[11px] font-normal text-[var(--text-muted)]">(optional)</span>
+                          <div key={v.name} className={cn("space-y-1.5", spanFull && "sm:col-span-2")}>
+                            <Label htmlFor={fieldId} className="flex items-center justify-between gap-2">
+                              <span>
+                                {label}
+                                {v.required ? (
+                                  <span className="ml-1 text-[var(--error)]">*</span>
+                                ) : (
+                                  <span className="ml-1.5 text-[11px] font-normal text-[var(--text-muted)]">(optional)</span>
+                                )}
+                              </span>
+                              {prefilledKeys[v.name] && (
+                                <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
+                                  from profile
+                                </span>
                               )}
                             </Label>
 
                             {type === "LONG_TEXT" ? (
                               <Textarea
                                 id={fieldId}
-                                rows={4}
+                                rows={3}
                                 value={val}
                                 onChange={(e) => setValues({ ...values, [v.name]: e.target.value })}
                                 placeholder={v.defaultValue ?? `Enter ${label.toLowerCase()}…`}
@@ -729,40 +837,25 @@ export default function Ask() {
                               >
                                 <option value="">— Choose {label.toLowerCase()} —</option>
                                 {(v.options ?? []).map((opt) => (
-                                  <option key={opt} value={opt}>
-                                    {opt}
-                                  </option>
+                                  <option key={opt} value={opt}>{opt}</option>
                                 ))}
                               </NativeSelect>
                             ) : type === "BOOLEAN" ? (
-                              <div className="flex flex-wrap items-center gap-2" role="group" aria-label={label}>
+                              <div className="flex gap-2">
                                 {(["Yes", "No"] as const).map((choice) => {
-                                  const selected =
-                                    val.trim().toLowerCase() === choice.toLowerCase() ||
-                                    (choice === "Yes" && val.trim().toLowerCase() === "true") ||
-                                    (choice === "No" && val.trim().toLowerCase() === "false");
+                                  const on = val.trim().toLowerCase() === choice.toLowerCase();
                                   return (
                                     <Button
                                       key={choice}
                                       type="button"
                                       size="sm"
-                                      variant={selected ? "default" : "outline"}
+                                      variant={on ? "default" : "outline"}
                                       onClick={() => setValues({ ...values, [v.name]: choice })}
                                     >
                                       {choice}
                                     </Button>
                                   );
                                 })}
-                                {!v.required && val && (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    onClick={() => setValues({ ...values, [v.name]: "" })}
-                                  >
-                                    Clear
-                                  </Button>
-                                )}
                               </div>
                             ) : (
                               <Input
@@ -783,381 +876,353 @@ export default function Ask() {
                             )}
                           </div>
                         );
-                      })
-                    )}
-                  </CardContent>
-                </Card>
-
-                <Card>
-                  <CardHeader className="border-b border-[var(--border)] pb-3">
-                    <CardTitle>3. Choose models ({modelIds.length}/6)</CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    <ModelPicker
-                      models={usableModels}
-                      selected={modelIds}
-                      onChange={setModelIds}
-                      max={6}
-                    />
-
-                    <DetailModePicker
-                      value={detail}
-                      onChange={setDetail}
-                      format={selectedPrompt.outputFormat}
-                      disabled={busy}
-                    />
-
-                    <CostEstimate
-                      body={estimateBody}
-                      disabled={busy}
-                    />
-
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <Button
-                        type="button"
-                        variant="default"
-                        disabled={busy || modelIds.length === 0}
-                        onClick={() => submitAsk()}
-                        className="flex-1"
-                      >
-                        <Send className="h-3.5 w-3.5" />
-                        <span>{busy ? "Getting answers…" : turns.length > 0 ? "Ask again" : "Get answers"}</span>
-                      </Button>
-                      {busy && (
-                        <Button type="button" variant="outline" onClick={() => abortRef.current?.abort()}>
-                          <Square className="h-3.5 w-3.5" />
-                          <span>Stop</span>
-                        </Button>
-                      )}
+                      })}
                     </div>
-                  </CardContent>
-                </Card>
-              </div>
-            )}
-          </div>
+                  )}
+
+                  <div className="flex justify-end pt-2">
+                    <Button type="button" disabled={busy || usableModels.length === 0} onClick={handleStartSubmit}>
+                      <Send className="h-3.5 w-3.5" />
+                      <span>{busy ? "Starting…" : compareMode ? "Compare answers" : "Start chat"}</span>
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            )
+          ) : (
+            <Card className="flex flex-col">
+              <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-[var(--border)] py-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <CardTitle className="truncate">{activeConv.title}</CardTitle>
+                    {activeConv.promptName && <Badge tone="neutral">{activeConv.promptName}</Badge>}
+                  </div>
+                </div>
+                <Button size="sm" variant="outline" onClick={() => startNewChat(activeConv.promptId ?? undefined)}>
+                  <MessageSquarePlus className="h-3.5 w-3.5" />
+                  New chat
+                </Button>
+              </CardHeader>
+
+              <CardContent className="space-y-4 py-4">
+                {threadBlocks.length === 0 && (
+                  <div className="py-8 text-center text-[13px] text-[var(--text-muted)]">
+                    Ask a question below to begin.
+                  </div>
+                )}
+
+                {threadBlocks.map((block, idx) =>
+                  block.kind === "USER" ? (
+                    <div key={`u-${block.message.id}-${idx}`} className="flex justify-end">
+                      <div className="max-w-2xl rounded-[12px] border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-4 py-2.5 text-[13.5px] whitespace-pre-wrap text-[var(--text)]">
+                        {block.message.content}
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      key={`a-${block.messages.map((m) => m.id).join("-")}-${idx}`}
+                      className={cn(
+                        "grid gap-3",
+                        block.messages.length > 1 ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1",
+                      )}
+                    >
+                      {block.messages.map((msg) => (
+                        <AssistantMessageBubble
+                          key={msg.id}
+                          msg={msg}
+                          catalogue={fields.data ?? []}
+                          streaming={msg.id < 0}
+                          onUndo={(factId) => handleUndoMemory(activeConv.id, factId)}
+                          onConfirmSuggestion={(ev) => handleConfirmSuggestion(activeConv.id, msg.id, ev)}
+                          onDismissSuggestion={(ev) => handleDismissSuggestion(activeConv.id, msg.id, ev)}
+                          onFieldAdded={() => {
+                            conversations.reload();
+                            handleSendFollowUp("What is my updated value?");
+                          }}
+                        />
+                      ))}
+                    </div>
+                  ),
+                )}
+                <div ref={threadEndRef} />
+
+                {/* Chat Composer */}
+                <form
+                  className="flex flex-col sm:flex-row gap-2 border-t border-[var(--border)] pt-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleSendFollowUp();
+                  }}
+                >
+                  <Textarea
+                    rows={2}
+                    aria-label="Follow-up message"
+                    value={followUp}
+                    disabled={busy}
+                    onChange={(e) => setFollowUp(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        handleSendFollowUp();
+                      }
+                    }}
+                    placeholder="Ask about your salary, missing fields, yearly income, or share an update (e.g. 'I also earn 20k a month freelancing')…"
+                    className="flex-1"
+                  />
+                  <div className="flex sm:flex-col gap-2 shrink-0 justify-end">
+                    <Button type="submit" disabled={busy || !followUp.trim()}>
+                      <Send className="h-3.5 w-3.5" />
+                      <span>{busy ? "Answering…" : "Send"}</span>
+                    </Button>
+                    {busy && (
+                      <Button type="button" variant="outline" onClick={() => abortRef.current?.abort()}>
+                        <Square className="h-3.5 w-3.5" /> Stop
+                      </Button>
+                    )}
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 }
 
-function SpendPanel({ spend, error }: { spend: AskSpend | null; error: unknown }) {
-  if (error) return <ErrorBox error={error} />;
-  if (!spend) return null;
-
-  const hasBudget = spend.budgetLimitUsd !== null && spend.budgetLimitUsd !== undefined;
-  const pctUsed = Math.min(100, Math.max(0, spend.percentUsed ?? 0));
-  const pctLeft = spend.percentLeft ?? 0;
-
-  return (
-    <Card className="border-[var(--border)] bg-[var(--panel)]">
-      <CardContent className="py-3.5 space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
-          <div className="flex flex-wrap items-center gap-2">
-            <Wallet className="h-4 w-4 text-[var(--accent)]" />
-            <span className="font-medium text-[var(--text)]">
-              {hasBudget ? (
-                <>
-                  This month: <strong className="font-mono">{fmtUsd(spend.spentUsd)}</strong> spent of{" "}
-                  <strong className="font-mono">{fmtUsd(spend.budgetLimitUsd)}</strong> budget (
-                  <strong className="font-mono">{pctLeft.toFixed(1).replace(/\.0$/, "")}%</strong> left)
-                </>
-              ) : (
-                <>
-                  This month: <strong className="font-mono">{fmtUsd(spend.spentUsd)}</strong> spent
-                </>
-              )}
-            </span>
-            {spend.state === "WARNING" && <Badge tone="warning">Near limit</Badge>}
-            {spend.state === "EXCEEDED" && <Badge tone="error">Over limit</Badge>}
-          </div>
-
-          <div className="font-mono text-[12px] tabular-nums text-[var(--text-muted)]">
-            {fmtNum(spend.totalTokens)} tokens used this month
-            {spend.countsDemoSpend ? " · demo mode" : ""}
-          </div>
-        </div>
-
-        {hasBudget && (
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--panel-subtle)]">
-            <div
-              className={cn(
-                "h-full rounded-full transition-all",
-                spend.state === "EXCEEDED"
-                  ? "bg-[var(--error)]"
-                  : spend.state === "WARNING"
-                    ? "bg-[var(--warning)]"
-                    : "bg-[var(--success)]",
-              )}
-              style={{ width: `${Math.max(2, pctUsed)}%` }}
-            />
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-function TurnView({
-  turn,
-  index,
-  onAskAgain,
-  onCancelStream,
-  onRetry,
-  onRate,
+function AssistantMessageBubble({
+  msg,
+  catalogue,
+  streaming,
+  onUndo,
+  onConfirmSuggestion,
+  onDismissSuggestion,
+  onFieldAdded,
 }: {
-  turn: AskTurn;
-  index?: number;
-  onAskAgain?: () => void;
-  onCancelStream?: () => void;
-  onRetry: (runId: number) => void;
-  onRate: (runId: number, rating: 1 | -1 | 0, comment: string | null) => Promise<void>;
+  msg: AskMessage;
+  catalogue: FinanceField[];
+  streaming: boolean;
+  onUndo: (factId: number) => Promise<void>;
+  onConfirmSuggestion: (ev: MemoryEvent) => Promise<void>;
+  onDismissSuggestion: (ev: MemoryEvent) => Promise<void>;
+  onFieldAdded: () => void;
 }) {
-  const sortedRuns = useMemo(() => sortAskRuns(turn.runs), [turn.runs]);
+  const { success, error: toastError } = useToast();
+  const [addingField, setAddingField] = useState<FinanceField | null>(null);
+  const [addValue, setAddValue] = useState("");
+  const [savingAdd, setSavingAdd] = useState(false);
+
+  const missingFields = useMemo(
+    () => (streaming ? [] : detectMissingCatalogueFields(msg.content, catalogue)),
+    [msg.content, catalogue, streaming],
+  );
+  const parsedJson = useMemo(
+    () => (!streaming ? msg.rawJson ?? tryParseJsonOutput(msg.content) : null),
+    [msg.rawJson, msg.content, streaming],
+  );
+
+  async function submitQuickField() {
+    if (!addingField || !addValue.trim()) return;
+    setSavingAdd(true);
+    try {
+      await post("/api/finance/facts", {
+        fieldKey: addingField.key,
+        rawValue: addValue.trim(),
+        period: addingField.defaultPeriod,
+      });
+      success(`Saved ${addingField.label} to your profile`);
+      setAddingField(null);
+      setAddValue("");
+      onFieldAdded();
+    } catch (e) {
+      toastError((e as Error).message);
+    } finally {
+      setSavingAdd(false);
+    }
+  }
 
   return (
-    <section className="space-y-3 rounded-[12px] border border-[var(--border)] bg-[var(--panel-subtle)]/35 p-4">
-      {/* Consumer question bubble */}
-      <div className="flex justify-end">
-        <div className="w-full max-w-2xl rounded-[12px] border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-4 py-3 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              {index !== undefined && (
-                <span className="font-mono text-[11px] font-semibold text-[var(--accent)]">#{index}</span>
-              )}
-              <span className="text-[13.5px] font-semibold text-[var(--text)]">{turn.promptName}</span>
-              {turn.category && <Badge tone="neutral">{turn.category}</Badge>}
-            </div>
-            <div className="flex items-center gap-2">
-              {turn.streaming && onCancelStream && (
-                <Button size="sm" variant="outline" onClick={onCancelStream}>
-                  <Square className="h-3 w-3" /> Stop
-                </Button>
-              )}
-              {onAskAgain && (
-                <Button size="sm" variant="outline" onClick={onAskAgain}>
-                  Ask again
-                </Button>
-              )}
-            </div>
-          </div>
-
-          {turn.inputs.length > 0 && (
-            <dl className="m-0 space-y-1 border-t border-[var(--accent)]/15 pt-2 text-[12.5px]">
-              {turn.inputs.map((inp) => (
-                <div key={inp.name} className="grid grid-cols-1 gap-0.5 sm:grid-cols-[140px_1fr]">
-                  <dt className="font-medium text-[var(--text-muted)]">{inp.label}</dt>
-                  <dd className="m-0 whitespace-pre-wrap break-words text-[var(--text)]">
-                    {inp.value.length > 360 ? inp.value.slice(0, 357) + "…" : inp.value}
-                  </dd>
-                </div>
-              ))}
-            </dl>
+    <div className="rounded-[12px] border border-[var(--border)] bg-[var(--panel)] p-3.5 space-y-2.5">
+      {/* Model Header */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="truncate font-semibold text-[13px] text-[var(--text)]">
+            {msg.modelDisplayName ?? "Assistant"}
+          </span>
+          {msg.providerCode && (
+            <ProviderBadge
+              providerCode={msg.providerCode}
+              modelIdentifier={msg.modelIdentifier ?? ""}
+              displayName={msg.modelDisplayName ?? ""}
+            />
           )}
         </div>
+        {streaming && <Badge tone="accent">Answering…</Badge>}
       </div>
 
-      {/* Sorted Answer Cards */}
-      {sortedRuns.length === 0 ? (
-        <Card>
-          <CardContent className="py-6 flex items-center gap-2 text-[13px] text-[var(--text-muted)]">
-            <Spinner /> Asking models…
-          </CardContent>
-        </Card>
+      {/* Main Answer Content */}
+      {streaming ? (
+        <div className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-[var(--text)]">
+          {msg.content || "Thinking…"}
+        </div>
+      ) : parsedJson !== null ? (
+        <AnswerView text={msg.content} defaultMode="text" storageKey={`finance-msg-${msg.id}`} />
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {sortedRuns.map((run) => (
-            <AskAnswerCard
-              key={run.id}
-              run={run}
-              format={turn.outputFormat}
-              onRetry={() => onRetry(run.id)}
-              onRate={(rating, comment) => onRate(run.id, rating, comment)}
-            />
+        <Markdown text={msg.content} />
+      )}
+
+      {/* Unverified number warning */}
+      {!streaming && msg.verification && !msg.verification.allVerified && msg.verification.unverifiedNumbers.length > 0 && (
+        <Alert tone="warn" className="py-1.5 px-2.5 text-[12px]">
+          <AlertTriangle className="h-3.5 w-3.5 inline mr-1" />
+          Unverified figure(s) not matched to your saved facts:{" "}
+          <strong className="font-mono">{msg.verification.unverifiedNumbers.join(", ")}</strong>
+        </Alert>
+      )}
+
+      {/* Citation Chips */}
+      {!streaming && msg.citations && msg.citations.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {msg.citations.map((c) => (
+            <span
+              key={c.refId}
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--panel-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]"
+              title={`${c.label} (${c.refId})`}
+            >
+              <strong className="font-mono text-[var(--text)]">{c.refId}</strong>
+              <span>{c.label}</span>
+              <span>· {c.detail}</span>
+            </span>
           ))}
         </div>
       )}
-    </section>
-  );
-}
 
-function AskAnswerCard({
-  run,
-  format,
-  onRetry,
-  onRate,
-}: {
-  run: Run;
-  format: "TEXT" | "JSON";
-  onRetry: () => void;
-  onRate: (rating: 1 | -1 | 0, comment: string | null) => Promise<void>;
-}) {
-  const [commentOpen, setCommentOpen] = useState(false);
-  const [commentText, setCommentText] = useState(run.myComment ?? "");
-  const [savingVote, setSavingVote] = useState(false);
-
-  useEffect(() => {
-    setCommentText(run.myComment ?? "");
-  }, [run.myComment]);
-
-  const finished = run.status === "SUCCEEDED" || run.status === "FAILED" || run.status === "TIMEOUT";
-  const failed = run.status === "FAILED" || run.status === "TIMEOUT";
-
-  const handleThumb = async (vote: 1 | -1) => {
-    if (savingVote) return;
-    setSavingVote(true);
-    try {
-      if (vote === 1) {
-        setCommentOpen(false);
-        await onRate(run.myVote === 1 ? 0 : 1, null);
-      } else {
-        if (run.myVote === -1 && !commentOpen) {
-          setCommentOpen(true);
-        } else {
-          await onRate(-1, commentText.trim() || null);
-          setCommentOpen(true);
-        }
-      }
-    } finally {
-      setSavingVote(false);
-    }
-  };
-
-  return (
-    <Card className={cn("flex flex-col", failed && "border-[var(--error)]/40 bg-[var(--error-soft)]/10")}>
-      <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-[var(--border)] pb-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate font-semibold text-[13.5px] text-[var(--text)]">{run.modelDisplayName}</span>
-          <ProviderBadge
-            providerCode={run.providerCode}
-            modelIdentifier={run.modelIdentifier}
-            displayName={run.modelDisplayName}
-          />
-        </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          {run.streaming ? (
-            <Badge tone="accent">Answering…</Badge>
-          ) : run.status === "PENDING" || run.status === "RUNNING" ? (
-            <Badge tone="neutral">Waiting…</Badge>
-          ) : failed ? (
-            <Badge tone="error">Unavailable</Badge>
-          ) : null}
-        </div>
-      </CardHeader>
-
-      <CardContent className="flex flex-1 flex-col justify-between gap-3 pt-3">
-        {run.status === "PENDING" ? (
-          <div className="flex items-center gap-2 text-[13px] text-[var(--text-muted)]">
-            <Clock className="h-3.5 w-3.5" /> Waiting for response…
-          </div>
-        ) : failed ? (
-          <Alert tone="error" className="space-y-2">
-            <div className="text-[13px]">{friendlyAskError(run)}</div>
-            <div>
-              <Button size="sm" variant="outline" onClick={onRetry}>
-                <RotateCcw className="h-3.5 w-3.5" /> Retry
-              </Button>
-            </div>
-          </Alert>
-        ) : (
-          <ReadableJsonAnswer run={run} format={format} />
-        )}
-
-        {/* Card footer: model, cost, tokens, response time + 👍 / 👎 */}
-        <div className="space-y-2 border-t border-[var(--border)] pt-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)]">
-            <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
-              <span>{run.modelDisplayName}</span>
-              <span>·</span>
-              <span>{run.cost ? fmtUsd(run.cost.totalCost) : "—"}</span>
-              <span>·</span>
-              <span>{run.usage ? `${fmtNum(run.usage.totalTokens)} tok` : "— tok"}</span>
-              <span>·</span>
-              <span>{formatDuration(run.latencyMs)}</span>
-            </div>
-
-            {finished && (
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  disabled={savingVote}
-                  onClick={() => handleThumb(1)}
-                  aria-label="Thumbs up"
-                  title="Helpful answer"
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-[6px] border px-2 py-1 text-[11.5px] cursor-pointer transition-colors",
-                    run.myVote === 1
-                      ? "border-[var(--success)] bg-[var(--success-soft)] text-[var(--success)]"
-                      : "border-[var(--border)] bg-transparent text-[var(--text-muted)] hover:text-[var(--text)]",
-                  )}
-                >
-                  <ThumbsUp className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  disabled={savingVote}
-                  onClick={() => handleThumb(-1)}
-                  aria-label="Thumbs down"
-                  title="Report issue or leave feedback"
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-[6px] border px-2 py-1 text-[11.5px] cursor-pointer transition-colors",
-                    run.myVote === -1
-                      ? "border-[var(--error)] bg-[var(--error-soft)] text-[var(--error)]"
-                      : "border-[var(--border)] bg-transparent text-[var(--text-muted)] hover:text-[var(--text)]",
-                  )}
-                >
-                  <ThumbsDown className="h-3 w-3" />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {commentOpen && (
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <Input
-                value={commentText}
-                maxLength={500}
-                onChange={(e) => setCommentText(e.target.value)}
-                placeholder="Optional note: what should improve? (sent to prompt authors)"
-                className="flex-1 text-[12px]"
-              />
+      {/* Quick "+ Add <field>" button when assistant flags a missing field */}
+      {!streaming && missingFields.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-1.5">
+            {missingFields.map((mf) => (
               <Button
+                key={mf.key}
+                type="button"
                 size="sm"
                 variant="outline"
-                disabled={savingVote}
-                onClick={async () => {
-                  setSavingVote(true);
-                  try {
-                    await onRate(-1, commentText.trim() || null);
-                    setCommentOpen(false);
-                  } finally {
-                    setSavingVote(false);
-                  }
+                onClick={() => {
+                  setAddingField(mf);
+                  setAddValue("");
                 }}
               >
-                Save note
+                <Plus className="h-3 w-3" /> Add {mf.label}
               </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={savingVote}
-                onClick={async () => {
-                  setSavingVote(true);
-                  try {
-                    await onRate(0, null);
-                    setCommentText("");
-                    setCommentOpen(false);
-                  } finally {
-                    setSavingVote(false);
-                  }
-                }}
-              >
-                Clear
+            ))}
+          </div>
+          {addingField && (
+            <div className="flex flex-wrap items-center gap-2 rounded-[8px] border border-[var(--accent)]/40 bg-[var(--panel-subtle)] p-2">
+              <span className="text-[12px] font-medium text-[var(--text)]">{addingField.label}:</span>
+              <Input
+                placeholder="e.g. 50000 or 1.2L"
+                value={addValue}
+                onChange={(e) => setAddValue(e.target.value)}
+                className="w-44 h-8 text-[12.5px]"
+              />
+              <Button size="sm" disabled={savingAdd || !addValue.trim()} onClick={submitQuickField}>
+                Save
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setAddingField(null)}>
+                <X className="h-3.5 w-3.5" />
               </Button>
             </div>
           )}
         </div>
-      </CardContent>
-    </Card>
+      )}
+
+      {/* Memory Events: Saved + Undo / Save or Ignore suggestion / Safety notice */}
+      {!streaming && msg.memoryEvents && msg.memoryEvents.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {msg.memoryEvents.map((ev, idx) => {
+            if (ev.type === "SAVED") {
+              return (
+                <div
+                  key={`${ev.fieldKey}-${idx}`}
+                  className="inline-flex items-center gap-2 rounded-full border border-[var(--success-border)] bg-[var(--success-soft)] px-2.5 py-0.5 text-[11.5px] text-[var(--success)]"
+                >
+                  <Check className="h-3 w-3" />
+                  <span>{ev.summary}</span>
+                  {ev.factId && (
+                    <button
+                      type="button"
+                      onClick={() => onUndo(ev.factId!)}
+                      className="inline-flex items-center gap-0.5 font-semibold underline bg-transparent border-0 text-[var(--success)] cursor-pointer p-0"
+                    >
+                      <Undo2 className="h-3 w-3" /> Undo
+                    </button>
+                  )}
+                </div>
+              );
+            }
+            if (ev.type === "SUGGESTED") {
+              return (
+                <div
+                  key={`${ev.fieldKey}-${idx}`}
+                  className="inline-flex items-center gap-2 rounded-full border border-[var(--warning)]/40 bg-[var(--warning-soft)]/50 px-2.5 py-0.5 text-[11.5px] text-[var(--text)]"
+                >
+                  <span>{ev.summary}</span>
+                  <button
+                    type="button"
+                    onClick={() => onConfirmSuggestion(ev)}
+                    className="font-semibold text-[var(--accent)] underline bg-transparent border-0 cursor-pointer p-0"
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDismissSuggestion(ev)}
+                    className="text-[var(--text-muted)] underline bg-transparent border-0 cursor-pointer p-0"
+                  >
+                    Ignore
+                  </button>
+                </div>
+              );
+            }
+            if (ev.type === "SAFETY_SKIP") {
+              return (
+                <div
+                  key={`sec-${idx}`}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--warning)]/50 bg-[var(--warning-soft)]/60 px-2.5 py-0.5 text-[11.5px] text-[var(--warning)]"
+                >
+                  <ShieldAlert className="h-3 w-3" />
+                  <span>{ev.summary}</span>
+                </div>
+              );
+            }
+            return (
+              <span
+                key={`other-${idx}`}
+                className="inline-flex items-center rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]"
+              >
+                {ev.summary}
+              </span>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Muted Footer */}
+      {!streaming && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border)] pt-2 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+          <span>{fmtNum((msg.inputTokens ?? 0) + (msg.outputTokens ?? 0))} tok</span>
+          <span>·</span>
+          <span>{msg.cost !== null && msg.cost !== undefined ? fmtUsd(msg.cost) : "—"}</span>
+          <span>·</span>
+          <span>{formatDuration(msg.latencyMs)}</span>
+          {msg.demo && (
+            <>
+              <span>·</span>
+              <span>demo</span>
+            </>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
