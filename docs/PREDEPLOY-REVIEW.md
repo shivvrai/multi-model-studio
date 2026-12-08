@@ -22,16 +22,16 @@ Date: 2026-12-08 · Branch: `fix/predeploy-verification` (from `main` @ 13092ae)
 | Variables: required variable with default applied | Pass | run of *Support ticket triage* without values uses the default |
 | Playground: 1 to 6 models, 7 models rejected, null model id, bad format, retry rules | Pass | 400 "Select at most 6 models", 409 on retrying a SUCCEEDED run |
 | Streaming (Playground): per-model deltas, isolated failure, complete event | Pass | `[[demo:fail:openai]]` gives 1 `error` + 1 `done` + `complete` |
-| Streaming: wrong `Accept` header | **Fail (P5)** | 500 instead of 4xx |
+| Streaming: wrong `Accept` header | Fixed (P5) | 406 instead of 500 |
 | JSON mode + schema validation, schema in the prompt for non-native modes | Pass | `SchemaInPromptTest`, API runs |
 | History: filters, paging, another user's run is 404 | Pass (P7 for bad filters) | |
 | Usage & Spend: totals = sum of parts | Pass | 4 = 4 = 4 executions, $0.0001305 in every breakdown |
-| Usage & Spend: every model call counted | **Fail (P2, P3)** | Suggest fix and health probes are paid calls with no usage row |
+| Usage & Spend: every model call counted | Fixed (P2, P3) | Suggest fix and health probes are paid calls with no usage row |
 | Shared Context: other users' threads and memories | Pass | 404 on read, patch and delete |
 | Compare Chat: 2 to 6 models, swap, add, remove, ask an added model an old question, ratings with comment | Pass | 400 for 1 model and for a 501-char comment |
 | Compare Chat: other users' sessions and replies | Pass | 404 on read, rate, edit, patch and ask-model |
 | Improvements: list, suggest fix, roles | Pass (P2, P6) | admin and creator get 200; writer, consumer and analyst get 403 |
-| Model health check | **Fail (P4)** | transient errors disable models |
+| Model health check | Fixed (P4) | transient errors disable models |
 | LiteLLM price preview and import: admin only | Pass | creator gets 403 |
 | Settings validation | Pass | out-of-range, non-integer, unknown key and bad mode all give 400 |
 | User admin: duplicate username, short password, no roles, removing your own admin role, deactivating yourself | Pass | 409 / 400 / 400 / 400 / 400 |
@@ -51,6 +51,22 @@ Date: 2026-12-08 · Branch: `fix/predeploy-verification` (from `main` @ 13092ae)
 | Usage & Spend | ✓ | 403 ✓ | 403 ✓ | 403 ✓ | ✓ |
 | Users, settings, pricing, health check | ✓ | 403 ✓ | 403 ✓ | 403 ✓ | 403 ✓ |
 | Another user's experiment, thread, memory or comparison | admin and analyst see experiments; private items are 404 | 404 ✓ | 404 ✓ | 404 ✓ | experiments read-only |
+
+## Status after fixes
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| P1 | High | Release branch missing features, duplicate V11 migration | Fixed (merge 79d0d66, migrations renumbered to V13/V14) |
+| P2 | High | Suggest-fix calls not tracked as usage | Fixed (154ec98, V15 `other_origin`; test in `CompareFeedbackAndModelsIT`) |
+| P3 | Medium | Health-check probes not tracked as usage | Fixed (origin `HEALTH_CHECK`; `ModelHealthServiceTest`) |
+| P4 | Medium | Health check disables models on temporary errors | Fixed (disable only on permanent errors; `ModelHealthServiceTest`) |
+| P5 | Low | Stream endpoints return 500 to JSON-only clients | Fixed (406 `NOT_ACCEPTABLE`; `ApiEdgeCasesIT`) |
+| P6 | Low | Misleading 403 text on Improvements | Fixed ("Admin or Prompt Creator"; `CompareFeedbackAndModelsIT`) |
+| P7 | Low | Unknown `basis` / `status` filters accepted | Fixed (400 listing allowed values; `ApiEdgeCasesIT`) |
+| P8 | Low | Feedback not marked addressed on metadata-only save | Fixed (marked against the live version; `CompareFeedbackAndModelsIT`) |
+| P9 | Low | Cancelled streams record no partial usage | Known limitation, not changed |
+| P10 | Low | Writers cannot open Improvements | Product decision, not changed |
+| P11 | Low | Stale context defaults in `docs/architecture.md` | Fixed (20 messages, 32,000 characters) |
 
 ## Findings
 

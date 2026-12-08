@@ -388,6 +388,8 @@ public class ExperimentService {
                               String executionMode, String outputFormat, Object createdAt, long runCount, long succeeded,
                               long failed, long pending, long totalTokens, java.math.BigDecimal totalCost, List<String> models) {}
 
+    static final List<String> RUN_STATUSES = List.of("PENDING", "RUNNING", "SUCCEEDED", "FAILED", "TIMEOUT");
+
     public PageResponse<HistoryItem> history(AuthUser u, Long promptId, Long modelId, String status, String q, LocalDate from,
                                              LocalDate to, boolean mineOnly, Integer page, Integer size) {
         return history(u, promptId, modelId, status, q, from, to, mineOnly, false, page, size);
@@ -405,6 +407,10 @@ public class ExperimentService {
         if (promptId != null) { where.append(" AND e.prompt_id = :pid "); params.put("pid", promptId); }
         if (modelId != null) { where.append(" AND EXISTS (SELECT 1 FROM execution_runs r WHERE r.experiment_id = e.id AND r.model_id = :mid) "); params.put("mid", modelId); }
         if (status != null && !status.isBlank()) {
+            if (!RUN_STATUSES.contains(status.trim().toUpperCase())) {
+                throw ApiException.badRequest("Unknown status '" + status + "'. Use one of " + RUN_STATUSES);
+            }
+            status = status.trim();
             where.append(" AND EXISTS (SELECT 1 FROM execution_runs r WHERE r.experiment_id = e.id AND NOT r.superseded AND r.status = :st) ");
             params.put("st", status.toUpperCase());
         }

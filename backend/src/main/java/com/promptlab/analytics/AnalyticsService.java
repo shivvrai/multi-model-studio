@@ -16,12 +16,18 @@ public class AnalyticsService {
 
     public record Range(LocalDate from, LocalDate to, String basis) {}
 
+    static final java.util.List<String> BASES = java.util.List.of("ALL", "LIVE", "PROVIDER_USAGE", "ESTIMATED_USAGE", "DEMO");
+
     private Map<String, Object> params(long ws, Range r) {
         Map<String, Object> p = new HashMap<>();
         p.put("ws", ws);
         p.put("from", (r.from() == null ? LocalDate.of(2000, 1, 1) : r.from()).atStartOfDay().atOffset(ZoneOffset.UTC));
         p.put("to", (r.to() == null ? LocalDate.of(2999, 1, 1) : r.to().plusDays(1)).atStartOfDay().atOffset(ZoneOffset.UTC));
-        p.put("basis", r.basis() == null || r.basis().isBlank() ? "ALL" : r.basis().toUpperCase());
+        String basis = r.basis() == null || r.basis().isBlank() ? "ALL" : r.basis().trim().toUpperCase();
+        if (!BASES.contains(basis)) {
+            throw com.promptlab.common.ApiException.badRequest("Unknown basis '" + r.basis() + "'. Use one of " + BASES);
+        }
+        p.put("basis", basis);
         return p;
     }
 
