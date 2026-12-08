@@ -102,6 +102,6 @@ public class PromptController {
         }
         PromptService.Prompt p = service.get(u, id);
         PromptService.Version v = r.versionNumber() == null ? p.currentVersion() : service.versionOf(u, id, r.versionNumber());
-        return service.resolve(v.systemInstructions(), v.userTemplate(), v.variables(), r.values());
+        return service.resolve(u, v.systemInstructions(), v.userTemplate(), v.variables(), r.values());
     }
 }
