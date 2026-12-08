@@ -583,9 +583,9 @@ export default function Ask() {
   const starters = starterPromptsFor(selectedPrompt);
 
   return (
-    <div className="grid grid-cols-1 gap-4 md:grid-cols-[230px_1fr] items-start">
+    <div className="flex flex-col md:flex-row gap-4 items-start w-full">
       {/* Left Sidebar: New Chat, Temporary Chat & Past History */}
-      <aside className="rounded-[10px] border border-[var(--border)] bg-[var(--panel)] p-3 space-y-3 md:sticky md:top-16">
+      <aside className="w-full md:w-[210px] shrink-0 rounded-[10px] border border-[var(--border)] bg-[var(--panel)] p-3 space-y-3 md:sticky md:top-16">
         <div className="flex gap-1.5">
           <Button size="sm" className="flex-1 justify-start" onClick={() => startNewChat(undefined, false)}>
             <MessageSquarePlus className="h-4 w-4" /> New chat
@@ -653,7 +653,7 @@ export default function Ask() {
       </aside>
 
       {/* Main Chat Workspace */}
-      <div className="flex flex-col gap-4 min-w-0">
+      <div className="flex flex-1 flex-col gap-3 min-w-0 w-full">
         {/* Clean Single Top Control Strip */}
         <Card>
           <CardContent className="p-3">
@@ -858,7 +858,7 @@ export default function Ask() {
 
         {/* Calm ChatGPT-style Empty State (NO 9-card grid, NO second form) */}
         {!activeConv && threadBlocks.length === 0 && !pendingUserText && (
-          <div className="flex flex-col items-center justify-center rounded-[12px] border border-dashed border-[var(--border)] bg-[var(--panel)]/60 px-6 py-14 text-center space-y-4">
+          <div className="flex flex-col items-center justify-center rounded-[12px] border border-dashed border-[var(--border)] bg-[var(--panel)]/60 px-6 py-10 text-center space-y-3">
             <div className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">
               <AssistantIcon className="h-5 w-5" />
             </div>
