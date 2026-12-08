@@ -243,6 +243,12 @@ These are seeded on first start (and added to an existing database if missing). 
 
 Each file holds the prompt, its variables with example values, and its JSON Schema. You can copy a schema straight into the UI. `SamplePromptsTest` checks that every schema is valid and that the demo output validates against it.
 
+### Memory Ask & Multi-Model OpenRouter Chat (`/ask` & `/memory`)
+
+- **Scoped assistants across categories:** Approved assistants are grouped into *Science*, *Personal*, *Finance*, and *Other* (`Science tutor`, `Life coach`, `Personal finance helper`, `General assistant`). Authors configure `memoryTypes` and `memoryWrite` in **Prompt Library** so a science assistant never receives private finance memories.
+- **ChatGPT-style memory (`/memory`, "Your memory"):** Captures durable facts across 9 types (`PROFILE`, `PREFERENCE`, `WORK`, `EDUCATION`, `PERSONAL`, `GOAL`, `HEALTH`, `FINANCE`, `OTHER`), distinguishes confirmed (`CLEAR`) vs `VAGUE` facts, requires explicit consent for `HEALTH`/sensitive personal topics, blocks secrets/cards/bank accounts, supports `"forget that"`, inline `Undo`, history, `Memory ON/OFF`, `Export my data`, `Delete all chats`, and `Forget everything`.
+- **OpenRouter-style multi-model chat & Text/JSON toggle:** Compare 1–4 models side-by-side with independent per-model history, independent **Retry** on failure, **Continue with this model**, pre-send token & cost estimates, per-card/chat token/cost/latency/TTFT telemetry, `Output: Text | JSON` schema switch, and **Temporary chats** (memory off, auto-deleted after 24h). Finance assistants retain deterministic `BigDecimal` totals and numeric verification.
+
 ### Demo walkthrough (about 5 minutes)
 
 1. **Prompt Library**: open *Customer value classification*. It has a variable and a JSON Schema. Sign in as `writer` and edit a prompt: a new immutable version appears, and the old version stays readable.

@@ -124,13 +124,26 @@ Explicit commands in a user message save a memory before the model is called:
 A rejected key (401/403) marks that provider's models unavailable; a network error leaves the registry as it was and reports the error.
 Runs, chat turns and eval runs accept only models that are enabled **and** available (`ModelRegistryService.requireUsable`).
 
-## Finance Ask (`com.promptlab.finance`)
+## Memory Ask & Multi-Model OpenRouter Chat (`com.promptlab.memory` + `com.promptlab.finance`)
 
-Consumer-focused personal finance assistant backed strictly by PostgreSQL (`V19__finance_ask.sql`, `V20__usage_memory_extraction_origin.sql`, `V21__finance_fact_clarity.sql`, no Redis/vectors/OCR/file storage):
+General ChatGPT-style consumer assistant with scoped long-term user memory, side-by-side 1–4 model streaming, Text/JSON schema switch, and temporary chats, backed strictly by PostgreSQL (`V19`–`V23`; no Redis, vectors, file storage, or OCR):
 
-- **Bitemporal user profile (`finance_facts`, `finance_fields`, `finance_consents`):** Partial unique index `(user_id, field_key) WHERE status = 'ACTIVE' AND clarity = 'CLEAR'` holds at most one active `CLEAR` fact per key per user; unconfirmed or conflicting `VAGUE` details live separately until confirmed (`Needs confirmation` in `/profile`). Edits mark previous rows `SUPERSEDED` with `supersedes_id`; **Undo** restores the superseded row and marks the undone row `DELETED`. Uncatalogued details use `custom.<name>`, and `{{profile.<field_key>}}` expands directly inside prompt templates.
-- **Fact quality & trust order (`FinanceExtractor`, `FinanceMemoryService`):** Candidates classify `subject` (`SELF | OTHER | HYPOTHETICAL | UNCLEAR`), `tense` (`CURRENT | PAST`), and `clarity` (`CLEAR | VAGUE`). `OTHER` and `HYPOTHETICAL` are never stored or asked; `PAST` records historical `SUPERSEDED` rows without changing current values; `FORM > MANUAL > CHAT` skips chat mentions within ±5% of form/manual facts; >10× payslip outliers and non-change-word conflicts become `VAGUE` and trigger at most one short clarifying question per topic per chat (`ask_conversations.asked_clarifications`).
-- **Normalisation & BigDecimal math (`FinanceParser`, `FinanceCalculator`):** Handles Indian formats (`20k`, `2.5 lakh`/`2.5L`, `1 cr`, `Rs 1,20,000`, `pm`/`pa`/`LPA`) cleanly and computes exact totals (`[C1]`, etc.) in Java from `CLEAR` facts only (`VAGUE` facts are excluded).
-- **Grounded context assembly & streaming (`FinanceContextAssembler`, `FinanceChatService`):** Prompt order is task system prompt -> grounding rules -> `[F...]` active facts (never dropped) -> `[C...]` computed totals (never dropped) -> trimmed chat history (oldest dropped first) -> question, with `Brief / Balanced / Detailed` controlling output detail only. Post-answer `FinanceNumberVerifier` flags unverified numbers, and `[F...]` / `[C...]` tags become clickable citation chips.
-- **Async chat memory & safety (`FinanceMemoryService`, `FinanceSafetyFilter`):** Runs `@Async` after SSE completion when `remember_facts` consent is on. Secrets (passwords, OTPs, CVVs, Luhn card numbers) are rejected before persistence; PAN/Aadhaar numbers are masked to last 4 digits. `DEMO` uses deterministic rule + synonym matching; `LIVE` invokes the cheapest enabled model with structured JSON output and records usage under `other_origin = 'MEMORY_EXTRACTION'` (separate from `ask_message_id` chat spend).
-- **Strict privacy:** Every `finance_facts` and `ask_conversations` lookup scopes by `user_id` and returns `404` to everyone else (including admins); `GET /api/finance/admin/stats` returns workspace aggregate counts only.
+```mermaid
+flowchart LR
+  User["User turn / Form"] --> Scope["Assistant memory_types & memory_write"]
+  Scope -->|Memory ON & !temporary| ReadMem["Load CLEAR [M...] + VAGUE user_memories"]
+  Scope -->|Finance category ONLY| Calc["FinanceCalculator BigDecimal [C...]"]
+  ReadMem --> Assemble["MemoryContextAssembler (per-model history)"]
+  Calc --> Assemble
+  Assemble --> Stream["1-4 Models Parallel SSE (TEXT or JSON Schema)"]
+  Stream -->|Finance category ONLY| Verify["FinanceNumberVerifier"]
+  Stream -->|Post-reply @Async| Extract["MemoryExtractionService (Safety + Sensitive Gate + Reconcile)"]
+  Extract --> DB[("user_memories (PGSQL)")]
+```
+
+- **Scoped assistants & Prompt Library controls (`prompts.memory_types`, `prompts.memory_write`, `prompts.icon`):** Approved assistants are grouped by category (`Science`, `Personal`, `Finance`, `Other`) and specify which memory types they can read (e.g. Science tutors read `[PROFILE, PREFERENCE, EDUCATION]` and never private `[FINANCE]`).
+- **General user memory (`user_memories`, `memory_keys`, `users.memory_enabled`):** Supports 9 types (`PROFILE`, `PREFERENCE`, `WORK`, `EDUCATION`, `PERSONAL`, `GOAL`, `HEALTH`, `FINANCE`, `OTHER`), `CLEAR` / `VAGUE` clarity, partial unique index `(user_id, key) WHERE status = 'ACTIVE' AND clarity = 'CLEAR'`, `supersedes_id` history + **Undo**, `"forget that"` / `"don't have X anymore"` deletion, **Export my data** (`JSON`), **Delete all chats**, and **Forget everything**.
+- **Safety & sensitive topic gating (`MemorySafetyFilter`, `MemoryExtractor`):** Credentials (passwords, OTPs, CVVs, Luhn card numbers, bank account numbers) are blocked before persistence; PAN/Aadhaar numbers are masked to last 4 digits. `HEALTH` and sensitive `PERSONAL` details (`religion`, `politics`, `sexuality`, `caste`) are never saved automatically unless the user asks (`"remember this"`) or confirms a suggestion chip.
+- **Multi-model Ask + Text/JSON (`AskChatService`, `MemoryContextAssembler`):** Supports 1–4 parallel models with independent per-model history, independent **Retry** for failures, **Continue with this model**, 👍/👎 answer rating (`compare_feedback`), pre-send token & cost estimates (`CostEstimateService`), running chat totals, `Output: Text | JSON` switch (`JsonValidationService`), and temporary chats auto-purged after 24 hours.
+- **Finance specialization preserved (`FinanceParser`, `FinanceCalculator`, `FinanceNumberVerifier`):** Runs strictly for `Finance`-category assistants (Indian number parsing `20k`/`2.5L`/`1 cr`, `BigDecimal` totals `[C...]`, ±5% form trust tolerance, 10× sanity check, post-answer numeric check).
+- **Strict privacy:** Every `user_memories` and `ask_conversations` endpoint filters by `user_id` and returns `404` to everyone else (including admins); `GET /api/memory/admin/stats` returns aggregate counts only (zero user text/PII).
