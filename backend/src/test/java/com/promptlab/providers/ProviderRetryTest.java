@@ -149,4 +149,93 @@ class ProviderRetryTest {
             os.write(bytes);
         }
     }
+
+    @Test
+    void openAiStreamRetriesOnlyBeforeFirstTokenAndCapturesUsage() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        List<String> requestBodies = new ArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/chat/completions", ex -> {
+            requestBodies.add(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            int n = calls.incrementAndGet();
+            if (n == 1) {
+                respond(ex, 503, "{\"error\":{\"message\":\"busy\"}}");
+                return;
+            }
+            byte[] sse = ("""
+                    data: {"id":"c1","model":"gpt-6-luna","choices":[{"delta":{"content":"Hel"},"index":0}]}
+
+                    data: {"id":"c1","model":"gpt-6-luna","choices":[{"delta":{"content":"lo!"},"index":0,"finish_reason":"stop"}]}
+
+                    data: {"id":"c1","model":"gpt-6-luna","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":2}}
+
+                    data: [DONE]
+
+                    """).getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "text/event-stream");
+            ex.sendResponseHeaders(200, sse.length);
+            try (OutputStream os = ex.getResponseBody()) {
+                os.write(sse);
+            }
+        });
+        server.start();
+        try {
+            List<Long> sleeps = new ArrayList<>();
+            List<String> chunks = new ArrayList<>();
+            OpenAiAdapter adapter = new OpenAiAdapter(props("http://127.0.0.1:" + server.getAddress().getPort(), null),
+                    2, 100, 10_000, sleeps::add);
+            ProviderResult out = adapter.stream(req("openai", "gpt-6-luna"), chunks::add, new StreamCancellation());
+            assertThat(out.text()).isEqualTo("Hello!");
+            assertThat(chunks).containsExactly("Hel", "lo!");
+            assertThat(out.usage().inputTokens()).isEqualTo(7);
+            assertThat(out.usage().outputTokens()).isEqualTo(2);
+            assertThat(out.metadata().get("ttftMs")).isNotNull();
+            assertThat(calls.get()).isEqualTo(2);
+            assertThat(requestBodies.get(1)).contains("\"stream\":true").contains("\"include_usage\":true");
+        } finally {
+            server.stop(0);
+        }
+
+        // Mid-stream failure after first token must never retry
+        AtomicInteger midCalls = new AtomicInteger();
+        HttpServer midErr = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        midErr.createContext("/chat/completions", ex -> {
+            midCalls.incrementAndGet();
+            byte[] sse = ("""
+                    data: {"id":"c2","model":"gpt-6-luna","choices":[{"delta":{"content":"Partial"},"index":0}]}
+
+                    data: {"error":{"message":"stream aborted","code":503}}
+
+                    """).getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "text/event-stream");
+            ex.sendResponseHeaders(200, sse.length);
+            try (OutputStream os = ex.getResponseBody()) {
+                os.write(sse);
+            }
+        });
+        midErr.start();
+        try {
+            List<Long> sleeps = new ArrayList<>();
+            List<String> chunks = new ArrayList<>();
+            OpenAiAdapter adapter = new OpenAiAdapter(props("http://127.0.0.1:" + midErr.getAddress().getPort(), null),
+                    2, 100, 10_000, sleeps::add);
+            assertThatThrownBy(() -> adapter.stream(req("openai", "gpt-6-luna"), chunks::add, new StreamCancellation()))
+                    .isInstanceOf(ProviderException.class)
+                    .hasMessageContaining("stream aborted");
+            assertThat(chunks).containsExactly("Partial");
+            assertThat(midCalls.get()).isEqualTo(1);
+            assertThat(sleeps).isEmpty();
+        } finally {
+            midErr.stop(0);
+        }
+    }
+
+    @Test
+    void openAiExtractsArrayWrappedUpstreamErrorMessages() {
+        OpenAiAdapter adapter = new OpenAiAdapter(props("http://127.0.0.1:1", null), 0, 10, 100, ms -> {});
+        String geminiStyle503 = "[{\"error\":{\"code\":503,\"message\":\"The model is currently experiencing high demand.\",\"status\":\"UNAVAILABLE\"}}]";
+        assertThatThrownBy(() -> adapter.parse(req("openai", "models/gemini-3.1-flash-lite"), 503, geminiStyle503, "NONE"))
+                .isInstanceOf(ProviderException.class)
+                .hasMessageContaining("currently experiencing high demand");
+    }
 }

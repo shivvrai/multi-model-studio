@@ -31,6 +31,75 @@ export interface Pricing {
   notes: string | null;
   active: boolean;
   createdAt: string;
+  priceSource: "ADMIN" | "CATALOG" | "COMMUNITY";
+}
+
+export interface LiteLlmPricingSnapshot {
+  inputPricePerMtok: number | null;
+  outputPricePerMtok: number | null;
+  cachedInputPricePerMtok: number | null;
+  contextWindowTokens: number | null;
+  maxOutputTokens: number | null;
+  longContextThresholdTokens: number | null;
+  longInputPricePerMtok: number | null;
+  longOutputPricePerMtok: number | null;
+  priceSource: string | null;
+  verifiedOn: string | null;
+  version: number | null;
+}
+
+export interface LiteLlmPreviewItem {
+  modelId: number;
+  providerCode: string;
+  modelIdentifier: string;
+  displayName: string;
+  action: "CREATE" | "UPDATE" | "PROTECTED_ADMIN" | "UNCHANGED" | "UNMATCHED";
+  adminEntered: boolean;
+  limitsDiffer: boolean;
+  matchedKey: string | null;
+  matchedProvider: string | null;
+  current: LiteLlmPricingSnapshot;
+  imported: LiteLlmPricingSnapshot | null;
+}
+
+export interface LiteLlmPreviewResult {
+  sourceMode: "REMOTE" | "BUNDLED" | "BUNDLED_FALLBACK";
+  sourceUrl: string;
+  warning: string | null;
+  verifiedOn: string;
+  catalogSize: number;
+  items: LiteLlmPreviewItem[];
+}
+
+export interface LiteLlmImportResult {
+  sourceMode: "REMOTE" | "BUNDLED" | "BUNDLED_FALLBACK";
+  verifiedOn: string;
+  updatedCount: number;
+  skippedAdminCount: number;
+  unchangedCount: number;
+  unmatchedCount: number;
+  items: LiteLlmPreviewItem[];
+}
+
+export interface ModelHealthItem {
+  modelId: number;
+  providerCode: string;
+  modelIdentifier: string;
+  displayName: string;
+  ok: boolean;
+  latencyMs: number | null;
+  errorType: string | null;
+  errorMessage: string | null;
+  disabled: boolean;
+}
+
+export interface ModelHealthReport {
+  executionMode: "DEMO" | "LIVE";
+  totalChecked: number;
+  healthyCount: number;
+  failingCount: number;
+  disabledCount: number;
+  results: ModelHealthItem[];
 }
 
 export interface Model {
@@ -132,6 +201,8 @@ export interface Run {
   providerMetadata: Record<string, unknown> | null;
   usage: { inputTokens: number; outputTokens: number; totalTokens: number; cachedInputTokens: number; reasoningTokens: number; source: string } | null;
   cost: { totalCost: number; inputCost: number; outputCost: number; currency: string; basis: string; pricingVersion: number; longContextApplied: boolean } | null;
+  ttftMs?: number | null;
+  streaming?: boolean;
 }
 
 export interface Experiment {
@@ -398,6 +469,7 @@ export interface CompareReply {
   editedAt: string | null;
   errorMessage: string | null;
   latencyMs: number | null;
+  ttftMs: number | null;
   attempt: number;
   demo: boolean;
   judgeScore: number | null;
@@ -405,6 +477,7 @@ export interface CompareReply {
   userRating: 1 | -1 | null;
   userComment?: string | null;
   usage: CompareUsage | null;
+  streaming?: boolean;
 }
 
 export interface CompareTurn {

@@ -6,6 +6,7 @@ import com.promptlab.auth.AuthUser;
 import com.promptlab.auth.Role;
 import com.promptlab.common.ApiException;
 import com.promptlab.common.Jsons;
+import com.promptlab.common.SseStreams;
 import com.promptlab.evals.EvalService;
 import com.promptlab.experiments.ExperimentService;
 import com.promptlab.json.JsonValidationService;
@@ -21,6 +22,7 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -28,6 +30,10 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Compare chat: a chatbot where every question goes to several models at once and each model keeps its own
@@ -70,9 +76,11 @@ public class CompareChatService {
     private final JsonValidationService json;
     private final PromptService prompts;
     private final EvalService evals;
+    private final ExecutorService executor;
 
     public CompareChatService(JdbcClient jdbc, ModelRegistryService models, ProviderGateway gateway, UsageService usage,
-                              SettingsService settings, JsonValidationService json, PromptService prompts, EvalService evals) {
+                              SettingsService settings, JsonValidationService json, PromptService prompts, EvalService evals,
+                              ExecutorService modelCallExecutor) {
         this.jdbc = jdbc;
         this.models = models;
         this.gateway = gateway;
@@ -81,6 +89,7 @@ public class CompareChatService {
         this.json = json;
         this.prompts = prompts;
         this.evals = evals;
+        this.executor = modelCallExecutor;
     }
 
     // ------------------------------------------------------------------ API shapes
@@ -92,7 +101,7 @@ public class CompareChatService {
 
     public record Reply(long id, long turnId, long modelId, String providerCode, String modelIdentifier, String modelDisplayName,
                         String status, String content, String originalContent, boolean edited, OffsetDateTime editedAt,
-                        String errorMessage, Integer latencyMs, int attempt, boolean demo,
+                        String errorMessage, Integer latencyMs, Integer ttftMs, int attempt, boolean demo,
                         Integer judgeScore, String judgeReason, Integer userRating, String userComment, Map<String, Object> usage) {}
 
     public record Turn(long id, long sessionId, String question, boolean isManual, Long bestModelId, String goldenSource,
@@ -150,13 +159,14 @@ public class CompareChatService {
     };
 
     private record ReplyRow(long id, long turnId, long modelId, String status, String content, String originalContent,
-                            boolean edited, OffsetDateTime editedAt, String errorMessage, Integer latencyMs,
+                            boolean edited, OffsetDateTime editedAt, String errorMessage, Integer latencyMs, Integer ttftMs,
                             int attempt, boolean demo, Integer judgeScore, String judgeReason, Integer userRating) {}
 
     private static final RowMapper<ReplyRow> REPLY = (rs, i) -> new ReplyRow(rs.getLong("id"), rs.getLong("turn_id"), rs.getLong("model_id"),
             rs.getString("status"), rs.getString("content"), rs.getString("original_content"), rs.getBoolean("edited"),
             rs.getObject("edited_at", OffsetDateTime.class), rs.getString("error_message"), (Integer) rs.getObject("latency_ms"),
-            rs.getInt("attempt"), rs.getBoolean("is_demo"), rs.getObject("judge_score") == null ? null : rs.getInt("judge_score"),
+            (Integer) rs.getObject("ttft_ms"), rs.getInt("attempt"), rs.getBoolean("is_demo"),
+            rs.getObject("judge_score") == null ? null : rs.getInt("judge_score"),
             rs.getString("judge_reason"), rs.getObject("user_rating") == null ? null : rs.getInt("user_rating"));
 
     private record TurnRow(long id, long sessionId, String question, boolean isManual, Long bestModelId, String goldenSource,
@@ -325,7 +335,7 @@ public class CompareChatService {
         Integer rating = uv != null ? uv.vote() : r.userRating();
         String comment = uv != null ? uv.comment() : null;
         return new Reply(r.id(), r.turnId(), r.modelId(), m.providerCode(), m.modelIdentifier(), m.displayName(), r.status(),
-                r.content(), r.originalContent(), r.edited(), r.editedAt(), r.errorMessage(), r.latencyMs(), r.attempt(),
+                r.content(), r.originalContent(), r.edited(), r.editedAt(), r.errorMessage(), r.latencyMs(), r.ttftMs(), r.attempt(),
                 r.demo(), r.judgeScore(), r.judgeReason(), rating, comment, replyUsage(r.id()));
     }
 
@@ -432,12 +442,153 @@ public class CompareChatService {
      * One model failing never affects the others: each answer is its own request.
      */
     public Reply answer(AuthUser u, long turnId, long modelId, boolean retry) {
+        return executeReply(u, turnId, modelId, retry, null, null);
+    }
+
+    /** Creates a compare turn and streams every model's answer in parallel over SSE until all finish or client cancels. */
+    public SseEmitter askStream(AuthUser u, long sessionId, String question) {
+        Turn created = ask(u, sessionId, question);
+        int timeoutSec = settings.getInt(u.workspaceId(), "execution.timeout_seconds", 60);
+        SseStreams.Session sse = new SseStreams.Session((timeoutSec + 30L) * 1000L);
+
+        executor.submit(() -> {
+            try {
+                Map<String, Object> initEv = new LinkedHashMap<>();
+                initEv.put("type", "init");
+                initEv.put("turn", created);
+                sse.send(initEv);
+
+                List<CompletableFuture<Void>> futures = created.replies().stream()
+                        .map(r -> CompletableFuture.runAsync(
+                                () -> streamSingleReply(u, created.id(), r.modelId(), r.id(), false, sse), executor))
+                        .toList();
+                awaitFutures(futures, timeoutSec + 15);
+
+                if (!sse.isClosed()) {
+                    Map<String, Object> doneAll = new LinkedHashMap<>();
+                    doneAll.put("type", "complete");
+                    doneAll.put("turnId", created.id());
+                    sse.send(doneAll);
+                }
+            } finally {
+                sse.complete();
+            }
+        });
+        return sse.emitter();
+    }
+
+    /** Streams a single model's reply (new or retried) over SSE. */
+    public SseEmitter answerStream(AuthUser u, long turnId, long modelId, boolean retry) {
+        TurnRow t = requireOwnedTurn(u, turnId);
+        requireNotArchived(t.sessionId());
+        ReplyRow before = reply(turnId, modelId);
+        int timeoutSec = settings.getInt(u.workspaceId(), "execution.timeout_seconds", 60);
+        SseStreams.Session sse = new SseStreams.Session((timeoutSec + 30L) * 1000L);
+
+        executor.submit(() -> {
+            try {
+                Map<String, Object> initEv = new LinkedHashMap<>();
+                initEv.put("type", "init");
+                initEv.put("replyId", before.id());
+                initEv.put("turnId", turnId);
+                initEv.put("modelId", modelId);
+                sse.send(initEv);
+
+                streamSingleReply(u, turnId, modelId, before.id(), retry, sse);
+
+                if (!sse.isClosed()) {
+                    Map<String, Object> doneAll = new LinkedHashMap<>();
+                    doneAll.put("type", "complete");
+                    doneAll.put("turnId", turnId);
+                    doneAll.put("modelId", modelId);
+                    sse.send(doneAll);
+                }
+            } finally {
+                sse.complete();
+            }
+        });
+        return sse.emitter();
+    }
+
+    private void streamSingleReply(AuthUser u, long turnId, long modelId, long replyId, boolean retry, SseStreams.Session sse) {
+        AtomicReference<Integer> ttftRef = new AtomicReference<>();
+        ModelAdapter.StreamListener listener = new ModelAdapter.StreamListener() {
+            @Override
+            public void onFirstToken(int ttftMs) {
+                ttftRef.compareAndSet(null, ttftMs);
+            }
+
+            @Override
+            public void onDelta(String text) {
+                if (sse.isClosed() || text == null || text.isEmpty()) return;
+                Map<String, Object> ev = new LinkedHashMap<>();
+                ev.put("modelId", modelId);
+                ev.put("replyId", replyId);
+                ev.put("turnId", turnId);
+                ev.put("type", "delta");
+                ev.put("text", text);
+                if (ttftRef.get() != null) ev.put("ttftMs", ttftRef.get());
+                sse.send(ev);
+            }
+        };
+
+        try {
+            Reply finalReply = executeReply(u, turnId, modelId, retry, listener, sse.cancellation());
+            if (sse.isClosed()) return;
+            Map<String, Object> costObj = null;
+            if (finalReply.usage() != null && finalReply.usage().get("totalCost") != null) {
+                costObj = new LinkedHashMap<>();
+                costObj.put("totalCost", finalReply.usage().get("totalCost"));
+                costObj.put("basis", finalReply.usage().get("costBasis"));
+            }
+            Map<String, Object> ev = new LinkedHashMap<>();
+            ev.put("modelId", modelId);
+            ev.put("replyId", finalReply.id());
+            ev.put("turnId", turnId);
+            if ("COMPLETE".equals(finalReply.status())) {
+                ev.put("type", "done");
+                ev.put("text", finalReply.content());
+            } else {
+                ev.put("type", "error");
+                ev.put("text", finalReply.errorMessage());
+                ev.put("errorMessage", finalReply.errorMessage());
+            }
+            ev.put("usage", finalReply.usage());
+            ev.put("latencyMs", finalReply.latencyMs());
+            ev.put("ttftMs", finalReply.ttftMs());
+            ev.put("cost", costObj);
+            ev.put("reply", finalReply);
+            sse.send(ev);
+        } catch (RuntimeException e) {
+            if (!sse.isClosed()) {
+                Map<String, Object> ev = new LinkedHashMap<>();
+                ev.put("modelId", modelId);
+                ev.put("replyId", replyId);
+                ev.put("turnId", turnId);
+                ev.put("type", "error");
+                ev.put("text", e.getMessage());
+                ev.put("errorMessage", e.getMessage());
+                sse.send(ev);
+            }
+        }
+    }
+
+    private void awaitFutures(List<CompletableFuture<Void>> futures, int timeoutSeconds) {
+        try {
+            CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).get(timeoutSeconds, TimeUnit.SECONDS);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private Reply executeReply(AuthUser u, long turnId, long modelId, boolean retry,
+                               ModelAdapter.StreamListener listener, StreamCancellation cancel) {
         TurnRow t = requireOwnedTurn(u, turnId);
         requireNotArchived(t.sessionId());
         ReplyRow before = reply(turnId, modelId);
         // claim the answer so two requests never call the model twice; a call stuck for 10 minutes (e.g. a restart) can be re-run
         int claimed = jdbc.sql("""
                 UPDATE arena_replies SET status = 'RUNNING', started_at = now(), updated_at = now(),
+                       ttft_ms = CASE WHEN status = 'FAILED' THEN NULL ELSE ttft_ms END,
                        attempt = CASE WHEN status = 'FAILED' THEN attempt + 1 ELSE attempt END
                 WHERE id = ? AND ((status = 'RUNNING' AND (started_at IS NULL OR started_at < now() - interval '10 minutes'))
                                   OR (status = 'FAILED' AND ?))""")
@@ -449,7 +600,7 @@ public class CompareChatService {
         try {
             model = models.requireUsable(modelId);
         } catch (ApiException e) {
-            fail(r.id(), e.getMessage(), null, false);
+            fail(r.id(), e.getMessage(), null, null, false);
             return toReply(reply(turnId, modelId), new HashMap<>(), u.id());
         }
         Session s = jdbc.sql(SESSION_SELECT + " WHERE s.id = ?").param(t.sessionId()).query(SESSION).single();
@@ -460,7 +611,7 @@ public class CompareChatService {
         int approxInputTokens = TokenUsage.estimateTokens(system, history);
         String ctxError = TokenUsage.contextWindowError(model, approxInputTokens, maxOut);
         if (ctxError != null) {
-            fail(r.id(), "CONTEXT_WINDOW_EXCEEDED: " + ctxError, 0, demo);
+            fail(r.id(), "CONTEXT_WINDOW_EXCEEDED: " + ctxError, 0, null, demo);
             touch(t.sessionId());
             return toReply(reply(turnId, modelId), new HashMap<>(), u.id());
         }
@@ -468,9 +619,33 @@ public class CompareChatService {
                 model.supportsNativeJsonSchema(), model.supportsJsonMode(), r.attempt());
         int timeout = settings.getInt(u.workspaceId(), "execution.timeout_seconds", 60);
         long start = System.nanoTime();
+        AtomicReference<Integer> ttftRef = new AtomicReference<>();
+        ModelAdapter.StreamListener wrappedListener = listener == null ? null : new ModelAdapter.StreamListener() {
+            @Override
+            public void onFirstToken(int ttftMs) {
+                ttftRef.compareAndSet(null, ttftMs);
+                listener.onFirstToken(ttftMs);
+            }
+
+            @Override
+            public void onDelta(String text) {
+                listener.onDelta(text);
+            }
+        };
         try {
-            ProviderResult res = gateway.call(req, demo, Duration.ofSeconds(timeout));
+            if (cancel != null && cancel.isCancelled()) {
+                fail(r.id(), "CANCELLED: Stream cancelled", 0, null, demo);
+                touch(t.sessionId());
+                return toReply(reply(turnId, modelId), new HashMap<>(), u.id());
+            }
+            ProviderResult res = wrappedListener != null
+                    ? gateway.callStreaming(req, demo, Duration.ofSeconds(timeout), wrappedListener, cancel)
+                    : gateway.call(req, demo, Duration.ofSeconds(timeout));
             int latency = (int) ((System.nanoTime() - start) / 1_000_000);
+            Integer ttft = ttftRef.get();
+            if (ttft == null && res.metadata() != null && res.metadata().get("ttftMs") instanceof Number n) {
+                ttft = n.intValue();
+            }
             usage.recordArenaReply(u.id(), modelId, r.id(), res.usage());
             String text = res.text() == null ? "" : res.text().strip();
             boolean truncated = Boolean.TRUE.equals(res.metadata() == null ? null : res.metadata().get("truncated"));
@@ -478,20 +653,20 @@ public class CompareChatService {
                 fail(r.id(), truncated
                         ? "EMPTY_REPLY: the model used its whole output budget (" + maxOut + " tokens) before writing an answer, which "
                           + "reasoning models can do. Raise \"Max output tokens\" in Settings."
-                        : "EMPTY_REPLY: the model returned no text.", latency, res.demo());
+                        : "EMPTY_REPLY: the model returned no text.", latency, ttft, res.demo());
             } else {
                 if (truncated) text += "\n\n*(Answer cut off at the output limit of " + maxOut + " tokens.)*";
                 jdbc.sql("""
                         UPDATE arena_replies SET status = 'COMPLETE', content = ?, original_content = NULL, edited = FALSE,
-                               edited_by = NULL, edited_at = NULL, error_message = NULL, latency_ms = ?, is_demo = ?,
+                               edited_by = NULL, edited_at = NULL, error_message = NULL, latency_ms = ?, ttft_ms = ?, is_demo = ?,
                                judge_score = NULL, judge_reason = NULL, updated_at = now() WHERE id = ?""")
-                        .param(text).param(latency).param(res.demo()).param(r.id()).update();
+                        .param(text).param(latency).param(ttft).param(res.demo()).param(r.id()).update();
             }
         } catch (ProviderException e) {
-            fail(r.id(), e.type() + ": " + e.getMessage(), (int) ((System.nanoTime() - start) / 1_000_000), demo);
-            log.info("Compare chat answer {} ({}/{}) failed: {}", r.id(), model.providerCode(), model.modelIdentifier(), e.type());
+            fail(r.id(), e.type() + ": " + e.getMessage(), (int) ((System.nanoTime() - start) / 1_000_000), ttftRef.get(), demo);
+            log.info("Compare chat answer {} ({}/{}) failed: {} - {}", r.id(), model.providerCode(), model.modelIdentifier(), e.type(), e.getMessage());
         } catch (RuntimeException e) {
-            fail(r.id(), "INTERNAL_ERROR: unexpected error while asking the model", (int) ((System.nanoTime() - start) / 1_000_000), demo);
+            fail(r.id(), "INTERNAL_ERROR: unexpected error while asking the model", (int) ((System.nanoTime() - start) / 1_000_000), ttftRef.get(), demo);
             log.error("Compare chat answer {} failed unexpectedly: {}", r.id(), e.toString());
         }
         touch(t.sessionId());
@@ -514,11 +689,11 @@ public class CompareChatService {
         return answer(u, turnId, modelId, true);
     }
 
-    private void fail(long replyId, String error, Integer latency, boolean demo) {
+    private void fail(long replyId, String error, Integer latency, Integer ttftMs, boolean demo) {
         jdbc.sql("""
-                UPDATE arena_replies SET status = 'FAILED', content = '', error_message = ?, latency_ms = ?, is_demo = ?,
+                UPDATE arena_replies SET status = 'FAILED', content = '', error_message = ?, latency_ms = ?, ttft_ms = ?, is_demo = ?,
                        judge_score = NULL, judge_reason = NULL, updated_at = now() WHERE id = ?""")
-                .param(error).param(latency).param(demo).param(replyId).update();
+                .param(error).param(latency).param(ttftMs).param(demo).param(replyId).update();
     }
 
     /**
