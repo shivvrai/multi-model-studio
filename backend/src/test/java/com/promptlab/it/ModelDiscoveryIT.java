@@ -194,6 +194,13 @@ class ModelDiscoveryIT extends TestSupport {
         JsonNode s = doGet("consumer", "/api/settings", 200);
         assertThat(s.path("configuredMode").asText()).isEqualTo("AUTO");
         assertThat(s.path("executionMode").asText()).isEqualTo("DEMO");
+
+        // Model health check is admin-only and succeeds in DEMO mode
+        doPost("creator", "/api/models/health-check", Map.of("disableFailing", false), 403);
+        JsonNode hc = doPost("admin", "/api/models/health-check", Map.of("disableFailing", false), 200);
+        assertThat(hc.path("executionMode").asText()).isEqualTo("DEMO");
+        assertThat(hc.path("totalChecked").asInt()).isGreaterThanOrEqualTo(4);
+        assertThat(hc.path("failingCount").asInt()).isZero();
     }
 
     @Test

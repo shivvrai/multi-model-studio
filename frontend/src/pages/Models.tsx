@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, DollarSign, ExternalLink, Pencil, Plus, RefreshCw, ShieldCheck } from "lucide-react";
+import { Activity, AlertTriangle, DollarSign, ExternalLink, Pencil, Plus, RefreshCw, ShieldCheck } from "lucide-react";
 import { get, patch, post } from "../api";
 import { useAuth } from "../auth";
 import { Alert } from "../components/ui/alert";
@@ -13,7 +13,7 @@ import { TableSkeleton } from "../components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { useToast } from "../components/ui/toast";
 import { cn } from "../lib/utils";
-import type { LiteLlmImportResult, LiteLlmPreviewResult, Model, Pricing, SyncResult } from "../types";
+import type { LiteLlmImportResult, LiteLlmPreviewResult, Model, ModelHealthReport, Pricing, SyncResult } from "../types";
 import { Badge, ErrorBox, NoModels, Spinner, fmtDate, fmtNum, useLoad } from "../ui";
 
 interface Provider {
@@ -81,6 +81,9 @@ export default function Models() {
   const [syncing, setSyncing] = useState(false);
   const [loadingPrices, setLoadingPrices] = useState(false);
   const [applyingPrices, setApplyingPrices] = useState(false);
+  const [checkingHealth, setCheckingHealth] = useState(false);
+  const [disablingFailing, setDisablingFailing] = useState(false);
+  const [healthReport, setHealthReport] = useState<ModelHealthReport | null>(null);
   const [pricePreview, setPricePreview] = useState<LiteLlmPreviewResult | null>(null);
   const [overwriteAdmin, setOverwriteAdmin] = useState(false);
   const [pricingTick, setPricingTick] = useState(0);
@@ -148,6 +151,45 @@ export default function Models() {
     }
   };
 
+  const runHealthCheck = async (disableFailing = false) => {
+    setCheckingHealth(true);
+    setError(null);
+    try {
+      const report = await post<ModelHealthReport>("/api/models/health-check", { disableFailing });
+      setHealthReport(report);
+      if (disableFailing && report.disabledCount > 0) {
+        models.reload();
+        toast.info("Disabled failing models", `${report.disabledCount} model(s) hidden from pickers`);
+      }
+    } catch (e) {
+      setError(e);
+    } finally {
+      setCheckingHealth(false);
+    }
+  };
+
+  const disableFailedModels = async () => {
+    if (!healthReport) return;
+    const failing = healthReport.results.filter((r) => !r.ok && !r.disabled);
+    if (failing.length === 0) return;
+    setDisablingFailing(true);
+    setError(null);
+    try {
+      await Promise.all(failing.map((r) => patch(`/api/models/${r.modelId}`, { enabled: false })));
+      setHealthReport({
+        ...healthReport,
+        disabledCount: healthReport.disabledCount + failing.length,
+        results: healthReport.results.map((r) => (!r.ok ? { ...r, disabled: true } : r)),
+      });
+      models.reload();
+      toast.success("Failing models disabled", `${failing.length} model(s) removed from Playground and Compare Chat`);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setDisablingFailing(false);
+    }
+  };
+
   const usableCount = (models.data ?? []).filter((m) => m.usable).length;
 
   return (
@@ -172,6 +214,10 @@ export default function Models() {
             <Button variant="outline" disabled={loadingPrices} onClick={openPricePreview}>
               <DollarSign className={cn("h-3.5 w-3.5", loadingPrices && "animate-pulse")} />
               {loadingPrices ? "Loading LiteLLM…" : "Refresh prices"}
+            </Button>
+            <Button variant="outline" disabled={checkingHealth} onClick={() => void runHealthCheck(false)}>
+              <Activity className={cn("h-3.5 w-3.5", checkingHealth && "animate-pulse")} />
+              {checkingHealth ? "Checking models…" : "Check models"}
             </Button>
             <Button variant="outline" onClick={() => setEditing("new")}>
               <Plus className="h-3.5 w-3.5" />
@@ -584,6 +630,84 @@ export default function Models() {
               onClick={applyPriceImport}
             >
               {applyingPrices ? "Importing…" : "Apply community prices"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={healthReport !== null} onOpenChange={(open) => { if (!open && !checkingHealth && !disablingFailing) setHealthReport(null); }}>
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-hidden flex flex-col">
+          <DialogHeader>
+            <DialogTitle>Model health check</DialogTitle>
+            <DialogDescription>
+              Probes enabled models in {healthReport?.executionMode ?? ""} mode. Failing models can be disabled so they
+              do not appear in Playground or Compare Chat pickers.
+            </DialogDescription>
+          </DialogHeader>
+
+          {healthReport && (
+            <div className="mt-3 flex flex-1 flex-col gap-3 overflow-hidden">
+              <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-muted)]">
+                <UiBadge tone="success">{healthReport.healthyCount} working</UiBadge>
+                {healthReport.failingCount > 0 && (
+                  <UiBadge tone="error">{healthReport.failingCount} failing</UiBadge>
+                )}
+                {healthReport.disabledCount > 0 && (
+                  <UiBadge tone="muted">{healthReport.disabledCount} disabled</UiBadge>
+                )}
+              </div>
+
+              <div className="flex-1 overflow-auto rounded-[8px] border border-[var(--border)]">
+                <Table>
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead>Model</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead className="text-right">Latency</TableHead>
+                      <TableHead>Details</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {healthReport.results.map((r) => (
+                      <TableRow key={r.modelId}>
+                        <TableCell>
+                          <div className="font-medium text-[var(--text)]">{r.displayName}</div>
+                          <div className="font-mono text-[11px] text-[var(--text-muted)]">{r.modelIdentifier}</div>
+                        </TableCell>
+                        <TableCell>
+                          {r.ok ? (
+                            <UiBadge tone="success">Working</UiBadge>
+                          ) : r.disabled ? (
+                            <UiBadge tone="muted">Disabled</UiBadge>
+                          ) : (
+                            <UiBadge tone="error">{r.errorType ?? "FAILED"}</UiBadge>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-[11.5px] tabular-nums text-[var(--text-muted)]">
+                          {r.latencyMs !== null ? `${fmtNum(r.latencyMs)} ms` : "—"}
+                        </TableCell>
+                        <TableCell className="text-[12px] text-[var(--text-muted)]">
+                          {r.ok ? "Responded cleanly" : r.errorMessage ?? "Request failed"}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button variant="outline" disabled={checkingHealth || disablingFailing} onClick={() => void runHealthCheck(false)}>
+              {checkingHealth ? "Checking…" : "Re-check"}
+            </Button>
+            {healthReport && healthReport.results.some((r) => !r.ok && !r.disabled) && (
+              <Button disabled={disablingFailing || checkingHealth} onClick={() => void disableFailedModels()}>
+                {disablingFailing ? "Disabling…" : "Disable failing models"}
+              </Button>
+            )}
+            <Button variant="outline" disabled={checkingHealth || disablingFailing} onClick={() => setHealthReport(null)}>
+              Close
             </Button>
           </DialogFooter>
         </DialogContent>

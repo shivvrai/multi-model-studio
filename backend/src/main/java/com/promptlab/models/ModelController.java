@@ -1,5 +1,6 @@
 package com.promptlab.models;
 
+import com.promptlab.auth.CurrentUser;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -15,11 +16,14 @@ public class ModelController {
     private final ModelRegistryService service;
     private final ModelDiscoveryService discovery;
     private final PricingSource pricingSource;
+    private final ModelHealthService healthService;
 
-    public ModelController(ModelRegistryService service, ModelDiscoveryService discovery, PricingSource pricingSource) {
+    public ModelController(ModelRegistryService service, ModelDiscoveryService discovery, PricingSource pricingSource,
+                           ModelHealthService healthService) {
         this.service = service;
         this.discovery = discovery;
         this.pricingSource = pricingSource;
+        this.healthService = healthService;
     }
 
     /** Usable models only (enabled and offered by the current API keys) unless includeDisabled=true. */
@@ -80,5 +84,11 @@ public class ModelController {
     @PreAuthorize("hasRole('ADMIN')")
     public PricingSource.ImportResult importLiteLlm(@RequestBody(required = false) PricingSource.ImportRequest r) {
         return pricingSource.applyImport(r);
+    }
+
+    @PostMapping("/models/health-check")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ModelHealthService.HealthCheckReport healthCheck(@RequestBody(required = false) ModelHealthService.HealthCheckRequest r) {
+        return healthService.check(CurrentUser.get(), r);
     }
 }

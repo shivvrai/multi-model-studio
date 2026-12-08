@@ -81,6 +81,27 @@ export interface LiteLlmImportResult {
   items: LiteLlmPreviewItem[];
 }
 
+export interface ModelHealthItem {
+  modelId: number;
+  providerCode: string;
+  modelIdentifier: string;
+  displayName: string;
+  ok: boolean;
+  latencyMs: number | null;
+  errorType: string | null;
+  errorMessage: string | null;
+  disabled: boolean;
+}
+
+export interface ModelHealthReport {
+  executionMode: "DEMO" | "LIVE";
+  totalChecked: number;
+  healthyCount: number;
+  failingCount: number;
+  disabledCount: number;
+  results: ModelHealthItem[];
+}
+
 export interface Model {
   id: number;
   providerCode: string;
