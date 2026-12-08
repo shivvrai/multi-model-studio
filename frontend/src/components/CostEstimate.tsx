@@ -57,9 +57,9 @@ export default function CostEstimate({ body, disabled }: { body: Record<string, 
           <thead>
             <tr className="text-left text-[var(--text-muted)]">
               <th className="py-0.5 pr-2 font-normal">Model</th>
-              <th className="py-0.5 pr-2 text-right font-normal">In</th>
-              <th className="py-0.5 pr-2 text-right font-normal">Out</th>
-              <th className="py-0.5 text-right font-normal">Cost</th>
+              <th className="py-0.5 pr-2 text-right font-normal">Input tokens</th>
+              <th className="py-0.5 pr-2 text-right font-normal">Output tokens</th>
+              <th className="py-0.5 text-right font-normal">Est. cost</th>
             </tr>
           </thead>
           <tbody>

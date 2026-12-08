@@ -701,10 +701,19 @@ public class CompareChatService {
      * gave one. Models never see each other's answers. Old turns are dropped to fit the model's context window.
      */
     List<ChatMessage> history(TurnRow t, long modelId, ModelInfo model, int maxOut, String system) {
-        // only rounds where this model answered: a failed or missing answer is skipped with its question
+        // Include this model's own prior replies; if this model was added later, fall back to the turn's best/first reply
+        // so it still knows what the conversation was about.
         List<Round> rounds = jdbc.sql("""
-                SELECT t.question, r.content FROM arena_turns t
-                JOIN arena_replies r ON r.turn_id = t.id AND r.model_id = ? AND r.status = 'COMPLETE'
+                SELECT t.question,
+                       COALESCE(
+                           r.content,
+                           (SELECT r2.content FROM arena_replies r2
+                            WHERE r2.turn_id = t.id AND r2.status = 'COMPLETE'
+                            ORDER BY (r2.model_id = t.judge_best_model_id) DESC, r2.id ASC
+                            LIMIT 1)
+                       ) AS content
+                FROM arena_turns t
+                LEFT JOIN arena_replies r ON r.turn_id = t.id AND r.model_id = ? AND r.status = 'COMPLETE'
                 WHERE t.session_id = ? AND NOT t.is_manual AND t.id < ? ORDER BY t.id DESC LIMIT ?""")
                 .param(modelId).param(t.sessionId()).param(t.id()).param(MAX_HISTORY_TURNS)
                 .query((rs, i) -> new Round(rs.getString("question"), rs.getString("content"))).list();
