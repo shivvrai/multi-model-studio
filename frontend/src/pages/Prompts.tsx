@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Plus, Trash2 } from "lucide-react";
 import { get, post, put } from "../api";
 import { useAuth } from "../auth";
+import FeedbackImprovePanel from "../components/FeedbackImprovePanel";
 import SchemaFromExample from "../components/SchemaFromExample";
 import { Alert } from "../components/ui/alert";
 import { Button, buttonVariants } from "../components/ui/button";
@@ -55,6 +56,7 @@ function toDraft(p: Prompt): Draft {
 
 export default function Prompts() {
   const { id } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const nav = useNavigate();
   const { has } = useAuth();
   const [q, setQ] = useState("");
@@ -63,6 +65,13 @@ export default function Prompts() {
   const list = useLoad(() => get<Page<Prompt>>("/api/prompts", { q, status, page, size: 15 }), [q, status, page]);
   const isNew = id === "new";
   const selectedId = id && !isNew && /^\d+$/.test(id) ? Number(id) : null;
+  const improveMode = searchParams.get("improve") === "1";
+  const feedbackIds = (searchParams.get("feedbackIds") ?? "")
+    .split(",")
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0);
+  const initialSystemPrompt = searchParams.get("systemPrompt") ?? "";
+  const clearImproveParams = () => setSearchParams({}, { replace: true });
 
   return (
     <div className="space-y-5">
@@ -130,8 +139,28 @@ export default function Prompts() {
         </Card>
 
         <div className="min-w-0 space-y-4">
-          {isNew && <Editor key="new" onSaved={(p) => { list.reload(); nav(`/prompts/${p.id}`); }} />}
-          {selectedId && <PromptDetail key={selectedId} id={selectedId} onChanged={list.reload} />}
+          {isNew && (
+            <Editor
+              key={`new-${feedbackIds.join(",")}`}
+              improveMode={improveMode || feedbackIds.length > 0}
+              feedbackIds={feedbackIds}
+              initialSystemPrompt={initialSystemPrompt}
+              onSaved={(p) => {
+                list.reload();
+                nav(`/prompts/${p.id}`, { replace: true });
+              }}
+            />
+          )}
+          {selectedId && (
+            <PromptDetail
+              key={selectedId}
+              id={selectedId}
+              improveMode={improveMode || feedbackIds.length > 0}
+              feedbackIds={feedbackIds}
+              onImproveSaved={clearImproveParams}
+              onChanged={list.reload}
+            />
+          )}
           {!isNew && !selectedId && (
             <Empty>{id ? `Prompt "${id}" was not found.` : "Select a prompt from the list, or create a new one."}</Empty>
           )}
@@ -141,7 +170,19 @@ export default function Prompts() {
   );
 }
 
-function PromptDetail({ id, onChanged }: { id: number; onChanged: () => void }) {
+function PromptDetail({
+  id,
+  improveMode,
+  feedbackIds,
+  onImproveSaved,
+  onChanged,
+}: {
+  id: number;
+  improveMode: boolean;
+  feedbackIds: number[];
+  onImproveSaved: () => void;
+  onChanged: () => void;
+}) {
   const { me, has } = useAuth();
   const { success, error: toastError } = useToast();
   const p = useLoad(() => get<Prompt>(`/api/prompts/${id}`), [id]);
@@ -211,13 +252,16 @@ function PromptDetail({ id, onChanged }: { id: number; onChanged: () => void }) 
 
       {prompt.canEdit && prompt.status !== "ARCHIVED" ? (
         <Editor
-          key={prompt.currentVersion?.id}
+          key={`${prompt.currentVersion?.id}-${feedbackIds.join(",")}`}
           prompt={prompt}
+          improveMode={improveMode}
+          feedbackIds={feedbackIds}
           onSaved={(np, note) => {
             p.setData(np);
             versions.reload();
             onChanged();
             setSaveNotice(note);
+            if (improveMode || feedbackIds.length > 0) onImproveSaved();
           }}
         />
       ) : (
@@ -284,17 +328,45 @@ function VersionView({ v }: { v: PromptVersion }) {
   );
 }
 
-function Editor({ prompt, onSaved }: { prompt?: Prompt; onSaved: (p: Prompt, notice: string) => void }) {
+function Editor({
+  prompt,
+  improveMode = false,
+  feedbackIds = [],
+  initialSystemPrompt = "",
+  onSaved,
+}: {
+  prompt?: Prompt;
+  improveMode?: boolean;
+  feedbackIds?: number[];
+  initialSystemPrompt?: string;
+  onSaved: (p: Prompt, notice: string) => void;
+}) {
+  const { has } = useAuth();
   const { success, error: toastError } = useToast();
-  const [d, setD] = useState<Draft>(
-    prompt
-      ? toDraft(prompt)
-      : {
-          ...EMPTY,
-          systemInstructions: "You extract payroll data from synthetic documents.",
-          userTemplate: "Extract salary details for {{employee_name}} from:\n{{document_text}}",
-        },
-  );
+  const [d, setD] = useState<Draft>(() => {
+    if (prompt) {
+      const base = toDraft(prompt);
+      return {
+        ...base,
+        changeNote: feedbackIds.length > 0 ? "Address Compare Chat feedback" : "",
+      };
+    }
+    if (improveMode || feedbackIds.length > 0) {
+      return {
+        ...EMPTY,
+        name: "Improved prompt from Compare feedback",
+        systemInstructions: initialSystemPrompt,
+        userTemplate: "{{question}}",
+        variables: [{ name: "question", description: "User question", required: true }],
+        changeNote: "Created from Compare Chat feedback",
+      };
+    }
+    return {
+      ...EMPTY,
+      systemInstructions: "You extract payroll data from synthetic documents.",
+      userTemplate: "Extract salary details for {{employee_name}} from:\n{{document_text}}",
+    };
+  });
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
 
@@ -314,23 +386,28 @@ function Editor({ prompt, onSaved }: { prompt?: Prompt; onSaved: (p: Prompt, not
           throw new Error("Output schema is not valid JSON: " + (e as Error).message);
         }
       }
-      const body = {
+      const isImprove = improveMode || feedbackIds.length > 0;
+      const body: Record<string, unknown> = {
         name: d.name,
         description: d.description,
         systemInstructions: d.systemInstructions,
         userTemplate: d.userTemplate,
         variables: d.variables,
         outputFormat: d.outputFormat,
-        outputSchema: schema,
+        outputSchema: d.outputFormat === "JSON" ? schema : null,
         changeNote: d.changeNote || undefined,
       };
+      if (isImprove) {
+        body.forceDraft = true;
+        if (feedbackIds.length > 0) body.addressedFeedbackIds = feedbackIds;
+      }
       const before = prompt?.currentVersion?.versionNumber;
       const saved = prompt ? await put<Prompt>(`/api/prompts/${prompt.id}`, body) : await post<Prompt>("/api/prompts", body);
       const notice = prompt
         ? saved.currentVersion?.versionNumber !== before
-          ? `Saved as new version v${saved.currentVersion?.versionNumber}`
+          ? `Saved as ${saved.status === "DRAFT" ? "new DRAFT " : ""}version v${saved.currentVersion?.versionNumber}${feedbackIds.length > 0 ? "; feedback marked addressed" : ""}`
           : "Saved (content unchanged, no new version)"
-        : "Created prompt";
+        : `Created DRAFT prompt${feedbackIds.length > 0 ? "; feedback marked addressed" : ""}`;
       success(notice);
       onSaved(saved, notice);
     } catch (e) {
@@ -341,12 +418,22 @@ function Editor({ prompt, onSaved }: { prompt?: Prompt; onSaved: (p: Prompt, not
     }
   }
 
-  return (
+  const showSidePanel = (improveMode || feedbackIds.length > 0) && has("ADMIN", "PROMPT_CREATOR");
+
+  const editorCard = (
     <Card>
       <CardHeader className="border-b border-[var(--border)] pb-3">
-        <CardTitle>{prompt ? "Edit prompt" : "New prompt"}</CardTitle>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle>{prompt ? (showSidePanel ? "Improve prompt (saves as DRAFT)" : "Edit prompt") : "New prompt"}</CardTitle>
+          {showSidePanel && <Badge value="DRAFT" title="Improvements saves always enter review as DRAFT" />}
+        </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {showSidePanel && (
+          <Alert tone="info" className="text-[12.5px]">
+            Saving from Improvements creates a <strong>new DRAFT version</strong> and marks the linked feedback as addressed. It must go through normal approval before reaching APPROVED.
+          </Alert>
+        )}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div>
             <Label htmlFor="pr-name">Name</Label>
@@ -439,7 +526,7 @@ function Editor({ prompt, onSaved }: { prompt?: Prompt; onSaved: (p: Prompt, not
 
         <div className="flex flex-wrap items-center gap-3">
           <Button variant="default" disabled={busy || !d.name.trim() || !d.userTemplate.trim()} onClick={save}>
-            {busy ? "Saving…" : prompt ? "Save" : "Create prompt"}
+            {busy ? "Saving…" : showSidePanel ? "Save as new draft version" : prompt ? "Save" : "Create prompt"}
           </Button>
           <span className="text-[12px] text-[var(--text-muted)]">
             Content edits create a new immutable version; experiments keep the exact version they ran.
@@ -447,5 +534,26 @@ function Editor({ prompt, onSaved }: { prompt?: Prompt; onSaved: (p: Prompt, not
         </div>
       </CardContent>
     </Card>
+  );
+
+  if (!showSidePanel) return editorCard;
+
+  return (
+    <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(320px,0.9fr)]">
+      {editorCard}
+      <FeedbackImprovePanel
+        promptId={prompt?.id}
+        feedbackIds={feedbackIds}
+        currentSystemInstructions={d.systemInstructions}
+        currentUserTemplate={d.userTemplate}
+        onAcceptFix={(sys, tpl) =>
+          setD((prev) => ({
+            ...prev,
+            systemInstructions: sys,
+            userTemplate: tpl,
+          }))
+        }
+      />
+    </div>
   );
 }

@@ -140,6 +140,12 @@ public class PromptService {
 
     @Transactional
     public Prompt create(AuthUser u, String name, String description, Content content, String changeNote) {
+        return create(u, name, description, content, changeNote, null);
+    }
+
+    @Transactional
+    public Prompt create(AuthUser u, String name, String description, Content content, String changeNote,
+                         List<Long> addressedFeedbackIds) {
         if (!canCreate(u)) {
             throw ApiException.forbidden("You don't have Prompt Creator access (requires Admin or Prompt Creator). Ask an admin to grant permission in Team & Roles.");
         }
@@ -151,14 +157,21 @@ public class PromptService {
                 .param(u.workspaceId()).param(u.id()).param(name.trim()).param(description).query(Long.class).single();
         long vid = insertVersion(id, 1, c, changeNote == null ? "Initial version" : changeNote, u.id());
         jdbc.sql("UPDATE prompts SET current_version_id = ? WHERE id = ?").param(vid).param(id).update();
+        markFeedbackAddressed(u, id, vid, addressedFeedbackIds);
         return get(u, id);
     }
 
     /**
-     * Updates metadata in place and, if the content differs from the current version, appends a new immutable version.
+     * Updates metadata in place and, if the content differs from the current version (or feedback is linked), appends a new immutable version.
      */
     @Transactional
     public Prompt update(AuthUser u, long id, String name, String description, Content content, String changeNote) {
+        return update(u, id, name, description, content, changeNote, false, null);
+    }
+
+    @Transactional
+    public Prompt update(AuthUser u, long id, String name, String description, Content content, String changeNote,
+                         boolean forceDraft, List<Long> addressedFeedbackIds) {
         Prompt p = get(u, id);
         if (!p.canEdit()) {
             throw ApiException.forbidden("You don't have permission to edit this prompt (requires Admin, Prompt Writer, or owning Prompt Creator). Ask an admin to grant permission in Team & Roles.");
@@ -177,22 +190,44 @@ public class PromptService {
             jdbc.sql("UPDATE prompts SET name = ? WHERE id = ?").param(name.trim()).param(id).update();
         }
         if (description != null) jdbc.sql("UPDATE prompts SET description = ? WHERE id = ?").param(description).param(id).update();
+        boolean hasFeedback = addressedFeedbackIds != null && !addressedFeedbackIds.isEmpty();
+        boolean mustDraft = forceDraft || hasFeedback;
+        if (mustDraft && !canCreate(u)) {
+            throw ApiException.forbidden("You don't have Improvements access (requires Admin or Prompt Creator). Ask an admin to grant permission in Team & Roles.");
+        }
         if (content != null) {
             Content c = normalize(content);
             Version cur = p.currentVersion();
-            if (cur == null || contentChanged(cur, c)) {
+            if (cur == null || contentChanged(cur, c) || hasFeedback) {
                 int next = jdbc.sql("SELECT COALESCE(MAX(version_number),0)+1 FROM prompt_versions WHERE prompt_id = ?")
                         .param(id).query(Integer.class).single();
                 long vid = insertVersion(id, next, c, changeNote, u.id());
                 jdbc.sql("UPDATE prompts SET current_version_id = ? WHERE id = ?").param(vid).param(id).update();
-                // Approval covers the content that was reviewed. When someone who cannot approve (a writer) changes an
-                // approved prompt, it goes back to DRAFT so consumers never run unreviewed content.
-                if (p.status() == Status.APPROVED && !canChangeStatus(u, p.ownerId()))
+                // Approval covers the content that was reviewed. Writers or Improvements-driven drafts always go to DRAFT.
+                if (p.status() == Status.APPROVED && (mustDraft || !canChangeStatus(u, p.ownerId())))
                     jdbc.sql("UPDATE prompts SET status = 'DRAFT' WHERE id = ?").param(id).update();
+                markFeedbackAddressed(u, id, vid, addressedFeedbackIds);
+            } else if (mustDraft && p.status() == Status.APPROVED) {
+                jdbc.sql("UPDATE prompts SET status = 'DRAFT' WHERE id = ?").param(id).update();
             }
         }
         jdbc.sql("UPDATE prompts SET updated_at = now() WHERE id = ?").param(id).update();
         return get(u, id);
+    }
+
+    private void markFeedbackAddressed(AuthUser u, long promptId, long versionId, List<Long> feedbackIds) {
+        if (feedbackIds == null || feedbackIds.isEmpty()) return;
+        if (!canCreate(u)) return;
+        List<Long> clean = feedbackIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (clean.isEmpty()) return;
+        jdbc.sql("""
+                UPDATE compare_feedback
+                SET addressed_by_prompt_id = :pid,
+                    addressed_by_prompt_version_id = :vid,
+                    addressed_at = now()
+                WHERE workspace_id = :ws AND id IN (:ids)""")
+                .param("pid", promptId).param("vid", versionId).param("ws", u.workspaceId()).param("ids", clean)
+                .update();
     }
 
     @Transactional

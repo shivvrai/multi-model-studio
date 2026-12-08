@@ -24,7 +24,8 @@ public class PromptController {
 
     public record PromptRequest(@Size(max = 160) String name, String description, String systemInstructions,
                                 String userTemplate, @Valid List<PromptVariable> variables, String outputFormat,
-                                JsonNode outputSchema, @Size(max = 400) String changeNote) {
+                                JsonNode outputSchema, @Size(max = 400) String changeNote,
+                                Boolean forceDraft, List<Long> addressedFeedbackIds) {
         PromptService.Content content() {
             if (userTemplate == null && systemInstructions == null && variables == null && outputFormat == null && outputSchema == null)
                 return null;
@@ -46,7 +47,7 @@ public class PromptController {
     @ResponseStatus(HttpStatus.CREATED)
     public PromptService.Prompt create(@Valid @RequestBody PromptRequest r) {
         if (r.name() == null || r.name().isBlank()) throw com.promptlab.common.ApiException.badRequest("name is required");
-        return service.create(CurrentUser.get(), r.name(), r.description(), r.content(), r.changeNote());
+        return service.create(CurrentUser.get(), r.name(), r.description(), r.content(), r.changeNote(), r.addressedFeedbackIds());
     }
 
     @GetMapping("/{id}")
@@ -54,7 +55,8 @@ public class PromptController {
 
     @PutMapping("/{id}")
     public PromptService.Prompt update(@PathVariable long id, @Valid @RequestBody PromptRequest r) {
-        return service.update(CurrentUser.get(), id, r.name(), r.description(), r.content(), r.changeNote());
+        return service.update(CurrentUser.get(), id, r.name(), r.description(), r.content(), r.changeNote(),
+                Boolean.TRUE.equals(r.forceDraft()), r.addressedFeedbackIds());
     }
 
     @GetMapping("/{id}/versions")

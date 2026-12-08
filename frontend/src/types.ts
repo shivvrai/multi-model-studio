@@ -487,3 +487,77 @@ export interface GoldenItem {
   judgeScore: number | null;
   createdAt: string | null;
 }
+
+export interface FeedbackItem {
+  id: number;
+  sessionId: number;
+  sessionTitle: string;
+  turnId: number;
+  replyId: number;
+  userId: number;
+  userName: string;
+  vote: 1 | -1;
+  comment: string | null;
+  question: string;
+  answerSnippet: string;
+  addressed: boolean;
+  addressedByPromptId: number | null;
+  addressedByPromptName: string | null;
+  addressedByPromptVersionId: number | null;
+  addressedByVersionNumber: number | null;
+  addressedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FeedbackGroup {
+  groupKey: string;
+  promptKey: string;
+  promptId: number | null;
+  promptName: string | null;
+  promptStatus: string | null;
+  systemPrompt: string;
+  modelId: number;
+  providerCode: string;
+  modelIdentifier: string;
+  modelDisplayName: string;
+  thumbsDownCount: number;
+  thumbsUpCount: number;
+  commentCount: number;
+  unaddressedCount: number;
+  latestAt: string;
+  items: FeedbackItem[];
+}
+
+export interface ImprovementsPromptOption {
+  key: string;
+  promptId: number | null;
+  label: string;
+  systemPrompt: string;
+}
+
+export interface ImprovementsModelOption {
+  modelId: number;
+  displayName: string;
+  providerCode: string;
+  modelIdentifier: string;
+}
+
+export interface ImprovementsResponse {
+  groups: FeedbackGroup[];
+  promptOptions: ImprovementsPromptOption[];
+  modelOptions: ImprovementsModelOption[];
+}
+
+export interface SuggestFixResponse {
+  currentSystemInstructions: string;
+  suggestedSystemInstructions: string;
+  currentUserTemplate: string;
+  suggestedUserTemplate: string;
+  rationale: string;
+  modelId: number;
+  modelDisplayName: string;
+  demo: boolean;
+  inputTokens: number;
+  outputTokens: number;
+}

@@ -20,6 +20,7 @@ import {
   ShieldAlert,
   Sun,
   Users,
+  Wrench,
 } from "lucide-react";
 import { useAuth } from "./auth";
 import { useTheme } from "./lib/theme";
@@ -53,6 +54,7 @@ const Team = lazy(() => import("./pages/Team"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Evals = lazy(() => import("./pages/Evals"));
 const CompareChat = lazy(() => import("./pages/CompareChat"));
+const Improvements = lazy(() => import("./pages/Improvements"));
 
 /** UI convenience only: the backend enforces the same roles and returns 403 regardless. */
 function Guard({ roles, children }: { roles: Role[]; children: ReactNode }) {
@@ -96,6 +98,7 @@ function Guard({ roles, children }: { roles: Role[]; children: ReactNode }) {
 
 const EVAL_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER", "ANALYST"];
 const COMPARE_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER"];
+const IMPROVEMENTS_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR"];
 const RUN_ROLES: Role[] = ["ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER", "CONSUMER"];
 
 interface NavItem {
@@ -111,6 +114,7 @@ const NAV: NavItem[] = [
   { to: "/", label: "Dashboard", group: "Build", icon: LayoutDashboard, end: true },
   { to: "/playground", label: "Playground", group: "Build", icon: FlaskConical, roles: RUN_ROLES },
   { to: "/compare", label: "Compare Chat", group: "Build", icon: Columns3, roles: COMPARE_ROLES },
+  { to: "/improvements", label: "Improvements", group: "Build", icon: Wrench, roles: IMPROVEMENTS_ROLES },
   { to: "/prompts", label: "Prompt Library", group: "Build", icon: BookOpen },
   { to: "/evals", label: "LLM Evals", group: "Build", icon: CheckCircle2, roles: EVAL_ROLES },
   { to: "/context", label: "Shared Context", group: "Build", icon: MessageSquare },
@@ -127,6 +131,7 @@ function routeTitle(pathname: string): string {
   if (pathname === "/") return "Dashboard";
   if (pathname.startsWith("/playground")) return "Playground";
   if (pathname.startsWith("/compare")) return "Compare Chat";
+  if (pathname.startsWith("/improvements")) return "Improvements";
   if (pathname.startsWith("/prompts")) return "Prompt Library";
   if (pathname.startsWith("/evals")) return "LLM Evals";
   if (pathname.startsWith("/context")) return "Shared Context";
@@ -347,6 +352,7 @@ export default function App() {
                 <Route path="/playground" element={<Guard roles={RUN_ROLES}><Playground /></Guard>} />
                 <Route path="/compare" element={<Guard roles={COMPARE_ROLES}><CompareChat /></Guard>} />
                 <Route path="/compare/:sessionId" element={<Guard roles={COMPARE_ROLES}><CompareChat /></Guard>} />
+                <Route path="/improvements" element={<Guard roles={IMPROVEMENTS_ROLES}><Improvements /></Guard>} />
                 <Route path="/prompts" element={<Prompts />} />
                 <Route path="/prompts/:id" element={<Prompts />} />
                 <Route path="/evals" element={<Guard roles={EVAL_ROLES}><Evals /></Guard>} />
