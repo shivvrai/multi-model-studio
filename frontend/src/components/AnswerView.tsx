@@ -188,6 +188,54 @@ function JsonNodeView({
   );
 }
 
+/** "customer_name" / "customerName" -> "Customer name" */
+function humanize(key: string): string {
+  const spaced = key.replace(/[_-]+/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").trim();
+  return spaced ? spaced.charAt(0).toUpperCase() + spaced.slice(1).toLowerCase() : key;
+}
+
+function scalarText(v: unknown): string {
+  if (v === null || v === undefined) return "—";
+  if (typeof v === "boolean") return v ? "Yes" : "No";
+  return String(v);
+}
+
+/** Plain reading view of a JSON answer: labelled fields, nested groups indented, arrays as bullet lists. */
+function ReadableValue({ value, depth = 0 }: { value: unknown; depth?: number }) {
+  if (Array.isArray(value)) {
+    if (value.length === 0) return <span className="text-[var(--text-muted)]">(none)</span>;
+    return (
+      <ul className="m-0 list-disc space-y-1 pl-5">
+        {value.map((item, i) => (
+          <li key={i}>
+            <ReadableValue value={item} depth={depth + 1} />
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.length === 0) return <span className="text-[var(--text-muted)]">(empty)</span>;
+    return (
+      <dl className={`m-0 space-y-1.5 ${depth > 0 ? "border-l border-[var(--border)] pl-3" : ""}`}>
+        {entries.map(([k, v]) => {
+          const nested = v !== null && typeof v === "object";
+          return (
+            <div key={k} className={nested ? "" : "flex flex-wrap gap-x-2"}>
+              <dt className="font-semibold text-[var(--text)]">{humanize(k)}:</dt>
+              <dd className={`m-0 ${nested ? "mt-1" : ""} whitespace-pre-wrap break-words text-[var(--text)]`}>
+                <ReadableValue value={v} depth={depth + 1} />
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
+    );
+  }
+  return <span className="whitespace-pre-wrap break-words">{scalarText(value)}</span>;
+}
+
 /** Renders a model answer with session-remembered "Text" (Markdown) and interactive "JSON" tabs. */
 export default function AnswerView({
   text,
@@ -288,7 +336,12 @@ export default function AnswerView({
       </div>
 
       {mode === "text" ? (
-        text ? (
+        // a JSON answer is shown as readable labelled fields here; the raw JSON lives in the JSON tab
+        text && parsed.ok && parsed.value !== null && typeof parsed.value === "object" ? (
+          <div className={`${maxHeightClass} overflow-auto text-[13px] leading-relaxed`}>
+            <ReadableValue value={parsed.value} />
+          </div>
+        ) : text ? (
           <div className="text-[13px] leading-relaxed text-[var(--text)]">
             <Markdown text={text} />
           </div>
