@@ -41,6 +41,19 @@ public final class FinanceContextAssembler {
                                      ModelInfo model,
                                      int outputCap,
                                      String clarifyingQuestion) {
+        return assemble(taskSystemPrompt, null, activeFacts, metrics, List.of(), priorMessages, question, model, outputCap, clarifyingQuestion);
+    }
+
+    public static Assembled assemble(String taskSystemPrompt,
+                                     String userDisplayName,
+                                     List<FinanceModels.FinanceFact> activeFacts,
+                                     List<FinanceModels.ComputedMetric> metrics,
+                                     List<FinanceModels.FinanceField> catalogue,
+                                     List<ChatMessage> priorMessages,
+                                     String question,
+                                     ModelInfo model,
+                                     int outputCap,
+                                     String clarifyingQuestion) {
         StringBuilder sys = new StringBuilder();
         if (taskSystemPrompt != null && !taskSystemPrompt.isBlank()) {
             sys.append(taskSystemPrompt.trim()).append("\n\n");
@@ -62,6 +75,9 @@ public final class FinanceContextAssembler {
         }
 
         sys.append("## User finance profile (ACTIVE facts)\n");
+        if (userDisplayName != null && !userDisplayName.isBlank()) {
+            sys.append("- Consumer: ").append(userDisplayName.trim()).append("\n");
+        }
         if (clearFacts.isEmpty()) {
             sys.append("- (no confirmed finance facts yet)\n");
         } else {
@@ -102,6 +118,17 @@ public final class FinanceContextAssembler {
             sys.append("\n## Clarifying question to append at the end of your reply\n")
                     .append("- End your response with this single short clarifying question: ")
                     .append(clarifyingQuestion.trim()).append("\n");
+        }
+
+        if (catalogue != null && !catalogue.isEmpty()) {
+            sys.append("\n## Field catalogue\n");
+            for (FinanceModels.FinanceField cf : catalogue) {
+                sys.append("- ").append(cf.key()).append(": ").append(cf.label());
+                if (cf.synonyms() != null && !cf.synonyms().isEmpty()) {
+                    sys.append(" | ").append(String.join(", ", cf.synonyms()));
+                }
+                sys.append("\n");
+            }
         }
 
         String finalSys = sys.toString();

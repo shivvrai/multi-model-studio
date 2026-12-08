@@ -48,7 +48,7 @@
       "type": "TEXT",
       "factKey": "net_pay",
       "description": "Take-home salary per month",
-      "required": true,
+      "required": false,
       "defaultValue": "120000"
     },
     {

@@ -28,21 +28,25 @@ public final class FinanceCalculator {
         List<FinanceModels.ComputedMetric> metrics = new ArrayList<>();
         int idx = 1;
 
-        // C1: Annual income breakdown & total annual income (uses gross_salary if present, else basic + hra + special_allowance)
+        // C1: Annual income breakdown & total annual income derived dynamically from catalogue group = INCOME
         BigDecimal totalAnnualIncome = BigDecimal.ZERO;
         List<Long> incomeFactIds = new ArrayList<>();
         List<String> incomeParts = new ArrayList<>();
 
-        List<String> primarySalaryKeys = byKey.containsKey("gross_salary")
-                ? List.of("gross_salary")
-                : List.of("basic", "hra", "special_allowance");
-        List<String> incomeKeys = new ArrayList<>(primarySalaryKeys);
-        incomeKeys.addAll(List.of("bonus", "freelance_income", "rental_income", "other_income"));
+        boolean hasGross = byKey.containsKey("gross_salary");
+        boolean hasSalaryBreakdown = !hasGross && (byKey.containsKey("basic") || byKey.containsKey("hra") || byKey.containsKey("special_allowance"));
+        Set<String> excludedIncome = new HashSet<>();
+        if (hasGross) {
+            excludedIncome.addAll(List.of("basic", "hra", "special_allowance", "net_pay"));
+        } else if (hasSalaryBreakdown) {
+            excludedIncome.add("net_pay");
+        }
 
-        for (String key : incomeKeys) {
-            FinanceModels.FinanceFact f = byKey.get(key);
-            if (f == null || f.value() == null || f.value().amount() == null) continue;
-            String defPeriod = Optional.ofNullable(fieldMap.get(key)).map(FinanceModels.FinanceField::defaultPeriod).orElse("MONTHLY");
+        for (FinanceModels.FinanceFact f : byKey.values()) {
+            if (!"INCOME".equalsIgnoreCase(f.group())) continue;
+            if (excludedIncome.contains(f.fieldKey())) continue;
+            if (f.value() == null || f.value().amount() == null) continue;
+            String defPeriod = Optional.ofNullable(fieldMap.get(f.fieldKey())).map(FinanceModels.FinanceField::defaultPeriod).orElse("MONTHLY");
             BigDecimal annual = FinanceParser.toAnnual(f.value(), defPeriod);
             if (annual == null) continue;
             totalAnnualIncome = totalAnnualIncome.add(annual);
@@ -61,14 +65,15 @@ public final class FinanceCalculator {
                     null));
         }
 
-        // C2: Total deductions (PF + Professional Tax + TDS + 80C + 80D)
+        // C2: Total deductions & taxes derived dynamically from catalogue groups DEDUCTION & TAX (excluding personal rent_paid unless payroll)
         BigDecimal totalAnnualDed = BigDecimal.ZERO;
         List<Long> dedFactIds = new ArrayList<>();
         List<String> dedParts = new ArrayList<>();
-        for (String key : List.of("pf", "professional_tax", "tds", "section_80c", "section_80d")) {
-            FinanceModels.FinanceFact f = byKey.get(key);
-            if (f == null || f.value() == null || f.value().amount() == null) continue;
-            String defPeriod = Optional.ofNullable(fieldMap.get(key)).map(FinanceModels.FinanceField::defaultPeriod).orElse("MONTHLY");
+        for (FinanceModels.FinanceFact f : byKey.values()) {
+            if (!"DEDUCTION".equalsIgnoreCase(f.group()) && !"TAX".equalsIgnoreCase(f.group())) continue;
+            if ("rent_paid".equals(f.fieldKey())) continue;
+            if (f.value() == null || f.value().amount() == null) continue;
+            String defPeriod = Optional.ofNullable(fieldMap.get(f.fieldKey())).map(FinanceModels.FinanceField::defaultPeriod).orElse("MONTHLY");
             BigDecimal annual = FinanceParser.toAnnual(f.value(), defPeriod);
             if (annual == null) continue;
             totalAnnualDed = totalAnnualDed.add(annual);

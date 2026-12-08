@@ -99,18 +99,27 @@ public class FinanceChatService {
         }
         Map<String, String> out = new LinkedHashMap<>();
         for (PromptVariable v : vars) {
-            if (v.factKey() == null || v.factKey().isBlank()) continue;
-            FinanceFact f = byKey.get(v.factKey());
-            if (f == null || f.value() == null) continue;
-            if ("NUMBER".equals(v.effectiveType()) && f.value().amount() != null) {
-                out.put(v.name(), f.value().amount().stripTrailingZeros().toPlainString());
-            } else {
-                String formatted = f.value().amount() != null
-                        ? FinanceParser.formatInrNumber(f.value().amount())
-                        : f.value().text();
-                if (formatted != null && !formatted.isBlank()) {
-                    out.put(v.name(), formatted);
+            if (v.factKey() != null && !v.factKey().isBlank()) {
+                FinanceFact f = byKey.get(v.factKey());
+                if (f != null && f.value() != null) {
+                    if ("NUMBER".equals(v.effectiveType()) && f.value().amount() != null) {
+                        out.put(v.name(), f.value().amount().stripTrailingZeros().toPlainString());
+                    } else {
+                        String formatted = f.value().amount() != null
+                                ? FinanceParser.formatInrNumber(f.value().amount())
+                                : f.value().text();
+                        if (formatted != null && !formatted.isBlank()) {
+                            out.put(v.name(), formatted);
+                        }
+                    }
+                    continue;
                 }
+            }
+            // Auto-fill identity name fields with the signed-in user's own name
+            String varLower = v.name().toLowerCase(Locale.ROOT);
+            if (Set.of("customer_name", "employee_name", "user_name", "full_name", "name").contains(varLower)
+                    && u.displayName() != null && !u.displayName().isBlank()) {
+                out.put(v.name(), u.displayName().trim());
             }
         }
         return out;
@@ -379,7 +388,8 @@ public class FinanceChatService {
                 workspaceMax, thinking, ResponseDetail.REASONING_ALLOWANCE_TOKENS);
 
         FinanceContextAssembler.Assembled assembled = FinanceContextAssembler.assemble(
-                taskSpec.systemInstructions(), activeFacts, metrics, history, question, model, maxOut, clarifyingQuestion);
+                taskSpec.systemInstructions(), u.displayName(), activeFacts, metrics, profile.listFields(),
+                history, question, model, maxOut, clarifyingQuestion);
         String effectiveSystem = ResponseDetail.effectiveSystem(assembled.systemPrompt(), detail, outFmt);
 
         JsonNode activeSchema = "JSON".equalsIgnoreCase(outFmt) ? taskSpec.outputSchema() : null;

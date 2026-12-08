@@ -180,24 +180,54 @@ public class DemoAdapter implements ModelAdapter {
     private static String groundedFinanceChatText(ProviderRequest r, String sys, String last) {
         record FactLine(String refId, String label, String fieldKey, String valAndOrigin, boolean vague) {}
         record CalcLine(String refId, String label, String rest) {}
+        record FieldAlias(String key, String label, List<String> terms) {}
 
         List<FactLine> facts = new ArrayList<>();
         List<CalcLine> calcs = new ArrayList<>();
+        List<FieldAlias> catalogueAliases = new ArrayList<>();
         String clarifyQuestion = null;
         boolean inVagueSection = false;
+        boolean inCatalogueSection = false;
         Pattern factPat = Pattern.compile("^- \\[(F\\d+)]\\s+(.+?)\\s+\\(([^)]+)\\):\\s+(.+)$");
         Pattern calcPat = Pattern.compile("^- \\[(C\\d+)]\\s+([^:]+):\\s+(.+)$");
+        Pattern catPat = Pattern.compile("^- ([a-z][a-z0-9_.]{0,79}):\\s+(.+?)(?:\\s*\\|\\s*(.+))?$");
         for (String line : sys.split("\n")) {
             String trimmed = line.trim();
             if (trimmed.startsWith("## Unconfirmed / vague")) {
                 inVagueSection = true;
+                inCatalogueSection = false;
+                continue;
+            }
+            if (trimmed.startsWith("## Field catalogue")) {
+                inCatalogueSection = true;
+                inVagueSection = false;
                 continue;
             }
             if (trimmed.startsWith("## ")) {
                 inVagueSection = false;
+                inCatalogueSection = false;
+                continue;
             }
             if (trimmed.startsWith("- End your response with this single short clarifying question:")) {
                 clarifyQuestion = trimmed.substring("- End your response with this single short clarifying question:".length()).trim();
+                continue;
+            }
+            if (inCatalogueSection) {
+                Matcher catM = catPat.matcher(trimmed);
+                if (catM.matches()) {
+                    String key = catM.group(1);
+                    String label = catM.group(2).trim();
+                    List<String> terms = new ArrayList<>();
+                    terms.add(label.toLowerCase(Locale.ROOT));
+                    terms.add(key.replace('_', ' '));
+                    if (catM.group(3) != null) {
+                        for (String s : catM.group(3).split(",")) {
+                            String ts = s.trim().toLowerCase(Locale.ROOT);
+                            if (!ts.isEmpty()) terms.add(ts);
+                        }
+                    }
+                    catalogueAliases.add(new FieldAlias(key, label, terms));
+                }
                 continue;
             }
             Matcher fm = factPat.matcher(trimmed);
@@ -241,49 +271,45 @@ public class DemoAdapter implements ModelAdapter {
             }
         }
 
-        // 2. Check specific field questions (clear vs vague/unconfirmed vs missing)
+        // 2. Check specific field questions dynamically using catalogue synonyms & saved facts
         if (body == null) {
-            record FieldAlias(String key, String label, List<String> terms) {}
-            List<FieldAlias> aliases = List.of(
-                    new FieldAlias("bonus", "Bonus", List.of("bonus", "variable pay", "incentive")),
-                    new FieldAlias("net_pay", "Net pay", List.of("net pay", "take-home", "take home", "in-hand", "in hand", "net salary")),
-                    new FieldAlias("gross_salary", "Gross salary", List.of("gross salary", "gross pay", "gross")),
-                    new FieldAlias("basic", "Basic salary", List.of("basic salary", "basic pay", "basic")),
-                    new FieldAlias("hra", "HRA", List.of("hra", "house rent allowance")),
-                    new FieldAlias("pf", "Provident Fund (PF)", List.of("pf", "epf", "provident fund")),
-                    new FieldAlias("tds", "TDS", List.of("tds", "tax deducted")),
-                    new FieldAlias("professional_tax", "Professional tax", List.of("professional tax", "prof tax")),
-                    new FieldAlias("freelance_income", "Freelance income", List.of("freelance", "freelancing", "side income")),
-                    new FieldAlias("rental_income", "Rental income", List.of("rental income", "rent received")),
-                    new FieldAlias("other_income", "Other income", List.of("other income", "interest income")),
-                    new FieldAlias("rent_paid", "Rent paid", List.of("rent paid", "paying rent", "house rent")),
-                    new FieldAlias("home_loan_emi", "Home loan EMI", List.of("home loan", "emi")),
-                    new FieldAlias("section_80c", "Section 80C", List.of("80c", "ppf", "elss")),
-                    new FieldAlias("section_80d", "Section 80D", List.of("80d", "health insurance", "medical insurance")),
-                    new FieldAlias("employer", "Employer", List.of("employer", "company", "organization")),
-                    new FieldAlias("tax_regime", "Tax regime", List.of("tax regime", "regime"))
-            );
-
             boolean askingQuestion = q.contains("?") || q.startsWith("what") || q.startsWith("how") || q.startsWith("do i")
                     || q.startsWith("tell me") || q.startsWith("show") || q.startsWith("check");
             if (askingQuestion) {
-                for (FieldAlias a : aliases) {
-                    boolean mentionsTerm = a.terms().stream().anyMatch(q::contains);
-                    if (!mentionsTerm) continue;
-                    Optional<FactLine> matchedClear = clearFacts.stream().filter(f -> f.fieldKey().equals(a.key())).findFirst();
+                FieldAlias bestAlias = null;
+                int bestTermLen = 0;
+                for (FieldAlias a : catalogueAliases) {
+                    for (String term : a.terms()) {
+                        if (q.contains(term) && term.length() > bestTermLen) {
+                            bestAlias = a;
+                            bestTermLen = term.length();
+                        }
+                    }
+                }
+                if (bestAlias != null) {
+                    String matchedKey = bestAlias.key();
+                    Optional<FactLine> matchedClear = clearFacts.stream().filter(f -> f.fieldKey().equals(matchedKey)).findFirst();
                     if (matchedClear.isPresent()) {
                         FactLine f = matchedClear.get();
                         body = "Based on your saved profile, your " + f.label() + " is " + f.valAndOrigin() + " [" + f.refId() + "].";
-                        break;
+                    } else {
+                        Optional<FactLine> matchedVague = facts.stream().filter(f -> f.fieldKey().equals(matchedKey) && f.vague()).findFirst();
+                        if (matchedVague.isPresent()) {
+                            FactLine f = matchedVague.get();
+                            body = f.label() + " is " + f.valAndOrigin() + " [" + f.refId() + "], so I did not include it in exact totals.";
+                        } else {
+                            body = "Your " + bestAlias.label() + " is missing from your saved profile and this conversation, so I will not guess or invent a number. Would you like to add your " + bestAlias.label() + "?";
+                        }
                     }
-                    Optional<FactLine> matchedVague = facts.stream().filter(f -> f.fieldKey().equals(a.key()) && f.vague()).findFirst();
-                    if (matchedVague.isPresent()) {
-                        FactLine f = matchedVague.get();
-                        body = f.label() + " is " + f.valAndOrigin() + " [" + f.refId() + "], so I did not include it in exact totals.";
-                        break;
+                } else {
+                    for (FactLine f : facts) {
+                        if (q.contains(f.label().toLowerCase(Locale.ROOT)) || q.contains(f.fieldKey().replace('_', ' '))) {
+                            body = f.vague()
+                                    ? f.label() + " is " + f.valAndOrigin() + " [" + f.refId() + "], so I did not include it in exact totals."
+                                    : "Based on your saved profile, your " + f.label() + " is " + f.valAndOrigin() + " [" + f.refId() + "].";
+                            break;
+                        }
                     }
-                    body = "Your " + a.label() + " is missing from your saved profile and this conversation, so I will not guess or invent a number. Would you like to add your " + a.label() + "?";
-                    break;
                 }
             }
         }

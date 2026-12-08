@@ -51,10 +51,11 @@ import type {
 } from "../types";
 import { Empty, ErrorBox, Spinner, fmtDate, fmtNum, fmtUsd, useLoad } from "../ui";
 
+/** Consumer Ask never pre-populates Playground dummy fixtures (e.g. "Priya Nair", "Rahul Verma"); only saved profile facts & user identity pre-fill. */
 function initialValuesFor(vars: PromptVariable[], prefill: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const v of vars) {
-    out[v.name] = prefill[v.name] ?? v.defaultValue ?? "";
+    out[v.name] = prefill[v.name] ?? "";
   }
   return out;
 }
@@ -822,7 +823,7 @@ export default function Ask() {
                                 rows={3}
                                 value={val}
                                 onChange={(e) => setValues({ ...values, [v.name]: e.target.value })}
-                                placeholder={v.defaultValue ?? `Enter ${label.toLowerCase()}…`}
+                                placeholder={`Enter ${label.toLowerCase()}…`}
                               />
                             ) : type === "NUMBER" ? (
                               <Input
@@ -831,7 +832,7 @@ export default function Ask() {
                                 step="any"
                                 value={val}
                                 onChange={(e) => setValues({ ...values, [v.name]: e.target.value })}
-                                placeholder={v.defaultValue ?? "0"}
+                                placeholder="0"
                               />
                             ) : type === "DATE" ? (
                               <Input
@@ -874,7 +875,7 @@ export default function Ask() {
                                 type="text"
                                 value={val}
                                 onChange={(e) => setValues({ ...values, [v.name]: e.target.value })}
-                                placeholder={v.defaultValue ?? `Enter ${label.toLowerCase()}…`}
+                                placeholder={`Enter ${label.toLowerCase()}…`}
                               />
                             )}
 
