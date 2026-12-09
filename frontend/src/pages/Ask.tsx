@@ -1391,7 +1391,7 @@ export default function Ask() {
               {estimate && (
                 <div className="flex items-center gap-2 text-[11px] font-mono text-[var(--text-muted)]">
                   <span>
-                    ~{fmtNum(estimate.inputTokens)} in · {fmtUsd(estimate.expectedTotal)}
+                    ~{fmtNum(estimate.inputTokens)} in · ~{fmtNum(estimate.models[0]?.expectedOutputTokens ?? 0)} out · Est. {fmtUsd(estimate.expectedTotal)}
                   </span>
                   {estimate.models.some((em) => em.contextWindowError) && (
                     <span className="text-[var(--error)]">Context limit!</span>

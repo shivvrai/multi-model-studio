@@ -1,18 +1,18 @@
 {
   "name": "Support ticket triage",
-  "description": "Routes a FICTIONAL customer support ticket: category, priority, sentiment and a one-line summary as JSON.",
+  "description": "Routes a customer support ticket: category, priority, sentiment, and a one-line summary as JSON.",
   "category": "Customer Support",
   "status": "APPROVED",
-  "systemInstructions": "You triage support tickets for a fictional fintech app. Pick exactly one value for each enum field. Respond with JSON only.",
+  "systemInstructions": "You triage customer support tickets for a software product. Pick exactly one value for each enum field. Respond with JSON only.",
   "userTemplate": "Triage this support ticket.\n\n---\n{{ticket_text}}\n---",
   "variables": [
     {
       "name": "ticket_text",
       "label": "Support ticket",
       "type": "LONG_TEXT",
-      "description": "Synthetic support ticket subject and customer message",
+      "description": "Customer support ticket subject and message",
       "required": true,
-      "defaultValue": "SYNTHETIC TICKET #T-1042 (demo data)\nFrom: Priya Nair (fictional)\nSubject: Charged twice for my annual plan\nMessage: I upgraded to the annual plan yesterday and my card was charged twice (2 x 4999). The app still shows the monthly plan. Please refund the duplicate charge today, this is really frustrating."
+      "defaultValue": "Subject: Unable to export monthly report\nMessage: When I click Export CSV on the analytics page, the download never starts. Could you help check what is wrong?"
     }
   ],
   "outputFormat": "JSON",

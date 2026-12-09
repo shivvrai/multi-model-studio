@@ -98,6 +98,10 @@ public class DemoDataSeeder implements ApplicationRunner {
         if (owner == null) return;
         int added = 0;
         for (SamplePrompts.Sample sp : SamplePrompts.load()) {
+            if (sp.file() != null && (sp.file().startsWith("01-") || sp.file().startsWith("02-")
+                    || sp.file().startsWith("03-") || sp.file().startsWith("04-") || sp.file().startsWith("05-"))) {
+                continue;
+            }
             boolean exists = jdbc.sql("SELECT count(*) FROM prompts WHERE workspace_id = ? AND lower(name) = lower(?)")
                     .param(ws).param(sp.name()).query(Long.class).single() > 0;
             if (exists) continue;

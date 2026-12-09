@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2, X } from "lucide-react";
 import { get, post, put } from "../api";
 import { useAuth } from "../auth";
 import FeedbackImprovePanel from "../components/FeedbackImprovePanel";
@@ -92,6 +92,7 @@ export default function Prompts() {
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(0);
+  const [modalPromptId, setModalPromptId] = useState<number | null>(null);
   const consumerOnly = !!me?.roles.includes("CONSUMER") && !has("ADMIN", "PROMPT_CREATOR", "PROMPT_WRITER", "ANALYST");
   const list = useLoad(() => (consumerOnly ? Promise.resolve(null) : get<Page<Prompt>>("/api/prompts", { q, status, page, size: 15 })), [consumerOnly, q, status, page]);
   if (consumerOnly) return <Navigate to="/ask" replace />;
@@ -121,7 +122,7 @@ export default function Prompts() {
         )}
       </div>
 
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[320px_1fr]">
+      <div className={cn("grid grid-cols-1 items-start gap-4", (isNew || selectedId) ? "lg:grid-cols-[320px_1fr]" : "")}>
         <Card className="overflow-hidden">
           <div className="space-y-2 border-b border-[var(--border)] p-3">
             <Input
@@ -147,10 +148,10 @@ export default function Prompts() {
                 return (
                   <li
                     key={p.id}
-                    onClick={() => nav(`/prompts/${p.id}`)}
+                    onClick={() => setModalPromptId(p.id)}
                     className={cn(
                       "rounded-[8px] border px-3 py-2.5 cursor-pointer transition-colors",
-                      active
+                      (active || modalPromptId === p.id)
                         ? "border-[var(--accent)] bg-[var(--accent-soft)]"
                         : "border-transparent hover:bg-[var(--panel-subtle)]",
                     )}
@@ -173,34 +174,67 @@ export default function Prompts() {
           </div>
         </Card>
 
-        <div className="min-w-0 space-y-4">
-          {isNew && (
-            <Editor
-              key={`new-${feedbackIds.join(",")}`}
-              improveMode={improveMode || feedbackIds.length > 0}
-              feedbackIds={feedbackIds}
-              initialSystemPrompt={initialSystemPrompt}
-              onSaved={(p) => {
-                list.reload();
-                nav(`/prompts/${p.id}`, { replace: true });
-              }}
-            />
-          )}
-          {selectedId && (
+        {(isNew || selectedId) && (
+          <div className="min-w-0 space-y-4">
+            {isNew && (
+              <Editor
+                key={`new-${feedbackIds.join(",")}`}
+                improveMode={improveMode || feedbackIds.length > 0}
+                feedbackIds={feedbackIds}
+                initialSystemPrompt={initialSystemPrompt}
+                onSaved={(p) => {
+                  list.reload();
+                  nav(`/prompts/${p.id}`, { replace: true });
+                }}
+              />
+            )}
+            {selectedId && (
+              <PromptDetail
+                key={selectedId}
+                id={selectedId}
+                improveMode={improveMode || feedbackIds.length > 0}
+                feedbackIds={feedbackIds}
+                onImproveSaved={clearImproveParams}
+                onChanged={list.reload}
+              />
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Prompt Window Modal (opens on click: Edit or Run in Playground) */}
+      {modalPromptId != null && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 p-4 pt-12 overflow-y-auto"
+          onClick={() => setModalPromptId(null)}
+        >
+          <div
+            className="w-full max-w-4xl rounded-[12px] border border-[var(--border)] bg-[var(--bg)] p-4 shadow-2xl space-y-3 mb-10"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border)] pb-2">
+              <span className="text-[12px] font-medium text-[var(--text-muted)]">
+                Prompt details — Edit or Run in Playground
+              </span>
+              <button
+                type="button"
+                onClick={() => setModalPromptId(null)}
+                className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--border)] bg-[var(--panel)] px-2 py-1 text-[12px] text-[var(--text)] hover:bg-[var(--panel-subtle)] cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" /> Close
+              </button>
+            </div>
             <PromptDetail
-              key={selectedId}
-              id={selectedId}
-              improveMode={improveMode || feedbackIds.length > 0}
-              feedbackIds={feedbackIds}
+              key={`modal-${modalPromptId}`}
+              id={modalPromptId}
+              improveMode={false}
+              feedbackIds={[]}
               onImproveSaved={clearImproveParams}
               onChanged={list.reload}
             />
-          )}
-          {!isNew && !selectedId && (
-            <Empty>{id ? `Prompt "${id}" was not found.` : "Select a prompt from the list, or create a new one."}</Empty>
-          )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
