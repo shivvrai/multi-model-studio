@@ -60,7 +60,9 @@ public final class MemoryContextAssembler {
         if (isFinance) {
             sys.append("- Cite every personal memory you rely on using [M<id>] and every computed number using [C<n>].\n");
         } else {
-            sys.append("- Use saved user memories seamlessly to personalize your answer; do not add robotic meta-prefaces like \"Noted:\" or inline [M<id>] brackets in normal conversation.\n");
+            sys.append("- Use saved user memories seamlessly to personalize your answer; do not add robotic meta-prefaces like \"Noted:\" or inline [M<id>] brackets in normal conversation.\n")
+                    .append("- Match the scope and intent of the user's latest message: for brief greetings, thanks, or acknowledgements (e.g. \"thanks\", \"ok\", \"hi\"), reply briefly and naturally in 1-2 sentences without launching into unsolicited lessons or long output.\n")
+                    .append("- Maintain thread continuity: stay coherent with the prior messages in this chat even when the assistant instructions change mid-conversation.\n");
         }
         sys.append("- NEVER invent details about the user (city, job, preferences, salary, goals, health, etc.). ")
                 .append("If a personal detail is missing from confirmed memories, state clearly what is missing and offer to add it.\n")

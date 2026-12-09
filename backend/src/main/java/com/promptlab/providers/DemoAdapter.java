@@ -438,6 +438,12 @@ public class DemoAdapter implements ModelAdapter {
             } else if (!q.contains("?") && q.matches(".*\\b(?:my\\s+name\\s+is|call\\s+me)\\b.*")) {
                 String nm = findInHistory(List.of(ChatMessage.user(last)), "(?i)\\b(?:my\\s+name\\s+is|call\\s+me)\\s+(?:(?:by\\s+th?e\\s+way|btw)\\s+)*([a-zA-Z][a-zA-Z'\\-]{1,30})");
                 body = "Nice to meet you" + (nm != null ? ", **" + capitalizeFirst(nm) + "**" : "") + "! How can I help you today?";
+            } else if (q.matches(".*\\b(?:thanks|thank you|thx|ok|okay|got it|cool|great|hi|hello|hey)\\b.*") && q.length() <= 30) {
+                Optional<MemLine> nameMem = clear.stream().filter(m -> "name".equals(m.key())).findFirst();
+                String nm = nameMem.map(m -> ", " + stripOrigin(m.valAndOrigin()).replaceFirst("(?i)^name\\s+is\\s+", "")).orElse("");
+                body = q.matches(".*\\b(?:thanks|thank you|thx)\\b.*")
+                        ? "You're welcome" + nm + "! Let me know whenever you'd like to continue."
+                        : "Hi" + nm + "! How can I help you next?";
             } else {
                 boolean asking = q.contains("?") || q.startsWith("what") || q.startsWith("how") || q.startsWith("explain") || q.startsWith("help") || q.startsWith("can you");
                 body = asking
