@@ -568,33 +568,10 @@ function Editor({
             Saving from Improvements creates a <strong>new DRAFT version</strong> and marks the linked feedback as addressed. It must go through normal approval before reaching APPROVED.
           </Alert>
         )}
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div>
             <Label htmlFor="pr-name">Name</Label>
             <Input id="pr-name" value={d.name} onChange={(e) => set("name", e.target.value)} />
-          </div>
-          <div>
-            <Label htmlFor="pr-cat">Assistant category (Ask picker)</Label>
-            <Input
-              id="pr-cat"
-              list="pr-cat-presets"
-              value={d.category}
-              onChange={(e) => {
-                const nextCat = e.target.value;
-                setD((prev) => ({
-                  ...prev,
-                  category: nextCat,
-                  memoryTypes: prompt ? prev.memoryTypes : defaultMemoryTypesForCategory(nextCat),
-                }));
-              }}
-              placeholder="Science, Personal, Finance, or Other"
-            />
-            <datalist id="pr-cat-presets">
-              <option value="Science" />
-              <option value="Personal" />
-              <option value="Finance" />
-              <option value="Other" />
-            </datalist>
           </div>
           <div>
             <Label htmlFor="pr-desc">Description</Label>
