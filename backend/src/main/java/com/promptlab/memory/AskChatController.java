@@ -21,9 +21,11 @@ import java.util.Map;
 @Tag(name = "Consumer Ask Chat")
 public class AskChatController {
     private final AskChatService chat;
+    private final PromptService prompts;
 
-    public AskChatController(AskChatService chat) {
+    public AskChatController(AskChatService chat, PromptService prompts) {
         this.chat = chat;
+        this.prompts = prompts;
     }
 
     public record PrimaryModelRequest(long modelId) {}
@@ -31,13 +33,48 @@ public class AskChatController {
     public record RetryRequest(String responseDetail, String outputFormat) {}
     public record RatingRequest(Integer vote) {}
     public record JudgeTurnRequest(Long judgeModelId, String rubric) {}
+    public record PersonalAssistantRequest(String name, String description, String systemInstructions,
+                                           List<String> memoryTypes, Boolean memoryWrite) {}
 
     @GetMapping("/assistants")
     @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
-    @Operation(summary = "List approved assistants grouped cleanly with memory scopes (consumer-safe)")
+    @Operation(summary = "List approved shared assistants plus caller's own personal assistants")
     public List<PromptService.ConsumerPrompt> assistants(@RequestParam(required = false) String q,
                                                          @RequestParam(required = false) String category) {
         return chat.listAssistants(CurrentUser.get(), q, category);
+    }
+
+    @GetMapping("/personal-assistants")
+    @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
+    @Operation(summary = "List only the caller's own private personal assistants")
+    public List<PromptService.PersonalAssistant> listPersonalAssistants() {
+        return prompts.listPersonalAssistants(CurrentUser.get());
+    }
+
+    @PostMapping("/personal-assistants")
+    @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
+    @Operation(summary = "Create a private personal assistant visible and usable only by the caller")
+    public PromptService.PersonalAssistant createPersonalAssistant(@RequestBody PersonalAssistantRequest req) {
+        if (req == null) throw com.promptlab.common.ApiException.badRequest("Request body required");
+        return prompts.createPersonalAssistant(CurrentUser.get(), req.name(), req.description(),
+                req.systemInstructions(), req.memoryTypes(), req.memoryWrite());
+    }
+
+    @PutMapping("/personal-assistants/{id}")
+    @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
+    @Operation(summary = "Update one of the caller's own personal assistants (404 for anyone else)")
+    public PromptService.PersonalAssistant updatePersonalAssistant(@PathVariable long id, @RequestBody PersonalAssistantRequest req) {
+        if (req == null) throw com.promptlab.common.ApiException.badRequest("Request body required");
+        return prompts.updatePersonalAssistant(CurrentUser.get(), id, req.name(), req.description(),
+                req.systemInstructions(), req.memoryTypes(), req.memoryWrite());
+    }
+
+    @DeleteMapping("/personal-assistants/{id}")
+    @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
+    @Operation(summary = "Delete one of the caller's own personal assistants (404 for anyone else)")
+    public Map<String, Object> deletePersonalAssistant(@PathVariable long id) {
+        prompts.deletePersonalAssistant(CurrentUser.get(), id);
+        return Map.of("deleted", true);
     }
 
     @GetMapping("/form-prefill")

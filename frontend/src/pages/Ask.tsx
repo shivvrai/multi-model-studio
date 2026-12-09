@@ -16,6 +16,8 @@ import {
   FlaskConical,
   MessageSquarePlus,
   PanelLeft,
+  Pencil,
+  Plus,
   RefreshCw,
   Scale,
   Send,
@@ -49,6 +51,7 @@ import type {
   AskMessage,
   AskSpend,
   ConsumerPrompt,
+  PersonalAssistant,
   MemoryEvent,
   MemorySettings,
   Model,
@@ -182,6 +185,13 @@ export default function Ask() {
   const [expandedCitations, setExpandedCitations] = useState<Record<number, boolean>>({});
   const [historyOpen, setHistoryOpen] = useState(false);
   const [msgViewMode, setMsgViewMode] = useState<Record<number, "TEXT" | "JSON">>({});
+  const [assistantModalMode, setAssistantModalMode] = useState<"create" | "edit" | null>(null);
+  const [editingAssistantId, setEditingAssistantId] = useState<number | null>(null);
+  const [paName, setPaName] = useState("");
+  const [paDesc, setPaDesc] = useState("");
+  const [paSystemPrompt, setPaSystemPrompt] = useState("");
+  const [paMemoryWrite, setPaMemoryWrite] = useState(true);
+  const [paBusy, setPaBusy] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
@@ -268,7 +278,7 @@ export default function Ask() {
   const assistantsByCategory = useMemo(() => {
     const groups = new Map<string, ConsumerPrompt[]>();
     for (const a of assistants.data ?? []) {
-      const cat = a.category?.trim() || "Other";
+      const cat = a.personal ? "My assistants" : a.category?.trim() || "Other";
       const arr = groups.get(cat) ?? [];
       arr.push(a);
       groups.set(cat, arr);
@@ -280,6 +290,88 @@ export default function Ask() {
     () => (selectedPrompt?.variables ?? []).filter((v) => v.name !== "question"),
     [selectedPrompt],
   );
+
+  function openCreatePersonalAssistant() {
+    setAssistantModalMode("create");
+    setEditingAssistantId(null);
+    setPaName("");
+    setPaDesc("");
+    setPaSystemPrompt("");
+    setPaMemoryWrite(true);
+  }
+
+  async function openEditPersonalAssistant(id: number) {
+    try {
+      const list = await get<PersonalAssistant[]>("/api/ask/personal-assistants");
+      const found = list.find((item) => item.id === id);
+      if (!found) {
+        toastError("Personal assistant not found");
+        return;
+      }
+      setAssistantModalMode("edit");
+      setEditingAssistantId(found.id);
+      setPaName(found.name);
+      setPaDesc(found.description ?? "");
+      setPaSystemPrompt(found.systemInstructions);
+      setPaMemoryWrite(found.memoryWrite);
+    } catch (e) {
+      toastError((e as Error).message);
+    }
+  }
+
+  async function savePersonalAssistant() {
+    if (!paName.trim() || !paSystemPrompt.trim()) {
+      toastError("Name and system prompt are required");
+      return;
+    }
+    setPaBusy(true);
+    try {
+      let saved: PersonalAssistant;
+      if (assistantModalMode === "edit" && editingAssistantId != null) {
+        saved = await put<PersonalAssistant>(`/api/ask/personal-assistants/${editingAssistantId}`, {
+          name: paName.trim(),
+          description: paDesc.trim(),
+          systemInstructions: paSystemPrompt.trim(),
+          memoryWrite: paMemoryWrite,
+        });
+        success("Updated your personal assistant");
+      } else {
+        saved = await post<PersonalAssistant>("/api/ask/personal-assistants", {
+          name: paName.trim(),
+          description: paDesc.trim(),
+          systemInstructions: paSystemPrompt.trim(),
+          memoryWrite: paMemoryWrite,
+        });
+        success("Created your personal assistant");
+      }
+      await assistants.reload();
+      await switchAssistant(saved.id);
+      setAssistantModalMode(null);
+    } catch (e) {
+      toastError((e as Error).message);
+    } finally {
+      setPaBusy(false);
+    }
+  }
+
+  async function removePersonalAssistant() {
+    if (editingAssistantId == null) return;
+    setPaBusy(true);
+    try {
+      await del(`/api/ask/personal-assistants/${editingAssistantId}`);
+      success("Deleted personal assistant");
+      setAssistantModalMode(null);
+      const remaining = (assistants.data ?? []).filter((a) => a.id !== editingAssistantId);
+      await assistants.reload();
+      if (selectedPromptId === editingAssistantId && remaining.length > 0) {
+        await switchAssistant(remaining[0].id);
+      }
+    } catch (e) {
+      toastError((e as Error).message);
+    } finally {
+      setPaBusy(false);
+    }
+  }
 
   function toggleModel(id: number) {
     setSelectedModelIds((prev) => {
@@ -1272,26 +1364,46 @@ export default function Ask() {
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border)]">
               <div className="flex flex-wrap items-center gap-1.5">
-                {/* Assistant dropdown (always switchable mid-chat!) */}
-                <NativeSelect
-                  aria-label="Assistant"
-                  className="h-7 text-[11.5px] max-w-[180px]"
-                  value={selectedPrompt?.id ?? ""}
-                  onChange={(e) => {
-                    const pid = Number(e.target.value);
-                    if (pid) switchAssistant(pid);
-                  }}
-                >
-                  {assistantsByCategory.map(([cat, list]) => (
-                    <optgroup key={cat} label={cat}>
-                      {list.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </NativeSelect>
+                {/* Assistant dropdown (always switchable mid-chat!) + personal prompt actions */}
+                <div className="flex items-center gap-1">
+                  <NativeSelect
+                    aria-label="Assistant"
+                    className="h-7 text-[11.5px] max-w-[180px]"
+                    value={selectedPrompt?.id ?? ""}
+                    onChange={(e) => {
+                      const pid = Number(e.target.value);
+                      if (pid) switchAssistant(pid);
+                    }}
+                  >
+                    {assistantsByCategory.map(([cat, list]) => (
+                      <optgroup key={cat} label={cat}>
+                        {list.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </NativeSelect>
+                  <button
+                    type="button"
+                    onClick={openCreatePersonalAssistant}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] border border-[var(--border)] bg-transparent text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--panel-subtle)] cursor-pointer"
+                    title="Create your own personal assistant (private to you)"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                  {selectedPrompt?.personal && (
+                    <button
+                      type="button"
+                      onClick={() => openEditPersonalAssistant(selectedPrompt.id)}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] border border-[var(--border)] bg-transparent text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--panel-subtle)] cursor-pointer"
+                      title="Edit your personal assistant"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
 
                 {/* Multi-model picker (1-4 models, opens upward) */}
                 <div className="relative">
@@ -1402,6 +1514,100 @@ export default function Ask() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Create / Edit Private Personal Assistant Modal */}
+      {assistantModalMode && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => !paBusy && setAssistantModalMode(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-[12px] border border-[var(--border)] bg-[var(--panel)] p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border)] pb-2.5">
+              <div>
+                <h3 className="m-0 text-[16px] font-semibold">
+                  {assistantModalMode === "edit" ? "Edit personal assistant" : "Create personal assistant"}
+                </h3>
+                <p className="m-0 mt-0.5 text-[12px] text-[var(--text-muted)]">
+                  Stored privately for your account only — no other user or admin can see or use it.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !paBusy && setAssistantModalMode(null)}
+                className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text)] bg-transparent border-0 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <Label htmlFor="pa-name">Name</Label>
+                <Input
+                  id="pa-name"
+                  placeholder="e.g. My Python Mentor"
+                  value={paName}
+                  onChange={(e) => setPaName(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label htmlFor="pa-desc">Short description (optional)</Label>
+                <Input
+                  id="pa-desc"
+                  placeholder="e.g. Concise coding reviews with practical examples"
+                  value={paDesc}
+                  onChange={(e) => setPaDesc(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label htmlFor="pa-sys">System prompt</Label>
+                <Textarea
+                  id="pa-sys"
+                  rows={5}
+                  placeholder="Describe the assistant's role, tone, constraints, and style..."
+                  value={paSystemPrompt}
+                  onChange={(e) => setPaSystemPrompt(e.target.value)}
+                />
+              </div>
+              <label className="flex items-center gap-2 text-[12.5px] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={paMemoryWrite}
+                  onChange={(e) => setPaMemoryWrite(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                <span>Allow this assistant to save helpful memories from our chats</span>
+              </label>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
+              {assistantModalMode === "edit" ? (
+                <Button type="button" variant="destructive" size="sm" disabled={paBusy} onClick={removePersonalAssistant}>
+                  <Trash2 className="h-3.5 w-3.5" /> Delete
+                </Button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="outline" size="sm" disabled={paBusy} onClick={() => setAssistantModalMode(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={paBusy || !paName.trim() || !paSystemPrompt.trim()}
+                  onClick={savePersonalAssistant}
+                >
+                  {paBusy ? "Saving…" : assistantModalMode === "edit" ? "Save changes" : "Create assistant"}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

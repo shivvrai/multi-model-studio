@@ -27,12 +27,20 @@ public class PromptService {
     public record Prompt(long id, String name, String description, String category, Status status, long ownerId, String ownerName,
                          Version currentVersion, boolean canEdit, boolean canExecute,
                          List<String> memoryTypes, boolean memoryWrite, String icon,
-                         OffsetDateTime createdAt, OffsetDateTime updatedAt) {
+                         boolean personal, OffsetDateTime createdAt, OffsetDateTime updatedAt) {
+        public Prompt(long id, String name, String description, String category, Status status, long ownerId, String ownerName,
+                      Version currentVersion, boolean canEdit, boolean canExecute,
+                      List<String> memoryTypes, boolean memoryWrite, String icon,
+                      OffsetDateTime createdAt, OffsetDateTime updatedAt) {
+            this(id, name, description, category, status, ownerId, ownerName, currentVersion, canEdit, canExecute,
+                    memoryTypes, memoryWrite, icon, false, createdAt, updatedAt);
+        }
+
         public Prompt(long id, String name, String description, String category, Status status, long ownerId, String ownerName,
                       Version currentVersion, boolean canEdit, boolean canExecute,
                       OffsetDateTime createdAt, OffsetDateTime updatedAt) {
             this(id, name, description, category, status, ownerId, ownerName, currentVersion, canEdit, canExecute,
-                    defaultMemoryTypesForCategory(category), true, defaultIconForCategory(category), createdAt, updatedAt);
+                    defaultMemoryTypesForCategory(category), true, defaultIconForCategory(category), false, createdAt, updatedAt);
         }
     }
 
@@ -42,14 +50,27 @@ public class PromptService {
     public record ConsumerPrompt(long id, String name, String description, String category, Status status, int versionNumber,
                                  List<PromptVariable> variables, String outputFormat, JsonNode outputSchema,
                                  boolean canExecute, List<String> memoryTypes, boolean memoryWrite, String icon,
-                                 OffsetDateTime createdAt, OffsetDateTime updatedAt) {
+                                 boolean personal, OffsetDateTime createdAt, OffsetDateTime updatedAt) {
+        public ConsumerPrompt(long id, String name, String description, String category, Status status, int versionNumber,
+                              List<PromptVariable> variables, String outputFormat, JsonNode outputSchema,
+                              boolean canExecute, List<String> memoryTypes, boolean memoryWrite, String icon,
+                              OffsetDateTime createdAt, OffsetDateTime updatedAt) {
+            this(id, name, description, category, status, versionNumber, variables, outputFormat, outputSchema,
+                    canExecute, memoryTypes, memoryWrite, icon, false, createdAt, updatedAt);
+        }
+
         public ConsumerPrompt(long id, String name, String description, String category, Status status, int versionNumber,
                               List<PromptVariable> variables, String outputFormat, JsonNode outputSchema,
                               boolean canExecute, OffsetDateTime createdAt, OffsetDateTime updatedAt) {
             this(id, name, description, category, status, versionNumber, variables, outputFormat, outputSchema,
-                    canExecute, defaultMemoryTypesForCategory(category), true, defaultIconForCategory(category), createdAt, updatedAt);
+                    canExecute, defaultMemoryTypesForCategory(category), true, defaultIconForCategory(category), false, createdAt, updatedAt);
         }
     }
+
+    /** Private personal assistant created by and visible strictly to one user. */
+    public record PersonalAssistant(long id, String name, String description, String systemInstructions,
+                                    List<String> memoryTypes, boolean memoryWrite,
+                                    OffsetDateTime createdAt, OffsetDateTime updatedAt) {}
 
     public static final Set<String> VALID_MEMORY_TYPES = Set.of(
             "PROFILE", "PREFERENCE", "WORK", "EDUCATION", "PERSONAL", "GOAL", "HEALTH", "FINANCE", "OTHER"
@@ -139,7 +160,7 @@ public class PromptService {
 
     public PageResponse<Prompt> list(AuthUser u, String q, Status status, String category, Integer page, Integer size) {
         int p = PageResponse.clampPage(page), s = PageResponse.clampSize(size);
-        StringBuilder where = new StringBuilder(" WHERE p.workspace_id = :ws ");
+        StringBuilder where = new StringBuilder(" WHERE p.workspace_id = :ws AND p.personal_owner_id IS NULL ");
         Map<String, Object> params = new HashMap<>();
         params.put("ws", u.workspaceId());
         if (!canSeeDrafts(u)) where.append(" AND p.status = 'APPROVED' ");
@@ -171,9 +192,10 @@ public class PromptService {
         if (!u.hasAny(Role.CONSUMER, Role.ADMIN, Role.PROMPT_CREATOR)) {
             throw ApiException.forbidden("You don't have permission to use Ask (requires Consumer, Prompt Creator, or Admin). Ask an admin to grant permission in Team & Roles.");
         }
-        StringBuilder where = new StringBuilder(" WHERE p.workspace_id = :ws AND p.status = 'APPROVED' ");
+        StringBuilder where = new StringBuilder(" WHERE p.workspace_id = :ws AND p.status = 'APPROVED' AND (p.personal_owner_id IS NULL OR p.personal_owner_id = :uid) ");
         Map<String, Object> params = new HashMap<>();
         params.put("ws", u.workspaceId());
+        params.put("uid", u.id());
         if (category != null && !category.isBlank()) {
             where.append(" AND lower(COALESCE(p.category, '')) = lower(:cat) ");
             params.put("cat", category.trim());
@@ -182,7 +204,7 @@ public class PromptService {
             where.append(" AND (p.name ILIKE :q OR p.description ILIKE :q OR COALESCE(p.category, '') ILIKE :q) ");
             params.put("q", "%" + q.trim().replace("%", "\\%").replace("_", "\\_") + "%");
         }
-        List<Long> ids = jdbc.sql("SELECT p.id FROM prompts p" + where + " ORDER BY COALESCE(p.category, 'zzz'), p.name ASC")
+        List<Long> ids = jdbc.sql("SELECT p.id FROM prompts p" + where + " ORDER BY CASE WHEN p.personal_owner_id IS NOT NULL THEN 0 ELSE 1 END, COALESCE(p.category, 'zzz'), p.name ASC")
                 .params(params).query(Long.class).list();
         return ids.stream().map(id -> toConsumerPrompt(get(u, id))).toList();
     }
@@ -207,17 +229,18 @@ public class PromptService {
                 p.memoryTypes(),
                 p.memoryWrite(),
                 p.icon(),
+                p.personal(),
                 p.createdAt(),
                 p.updatedAt());
     }
 
     public Prompt get(AuthUser u, long id) {
         record Row(long id, String name, String description, String category, String status, long ownerId, String ownerName, Long versionId,
-                   List<String> memoryTypes, boolean memoryWrite, String icon,
+                   List<String> memoryTypes, boolean memoryWrite, String icon, Long personalOwnerId,
                    OffsetDateTime createdAt, OffsetDateTime updatedAt) {}
         Row r = jdbc.sql("""
                 SELECT p.id, p.name, p.description, p.category, p.status, p.owner_id, u.display_name, p.current_version_id,
-                       p.memory_types, p.memory_write, p.icon, p.created_at, p.updated_at
+                       p.memory_types, p.memory_write, p.icon, p.personal_owner_id, p.created_at, p.updated_at
                 FROM prompts p JOIN users u ON u.id = p.owner_id WHERE p.id = ? AND p.workspace_id = ?""")
                 .param(id).param(u.workspaceId())
                 .query((rs, i) -> {
@@ -225,15 +248,22 @@ public class PromptService {
                     List<String> memTypes = arr == null ? List.of() : Arrays.asList((String[]) arr.getArray());
                     return new Row(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getLong(6),
                             rs.getString(7), (Long) rs.getObject(8), memTypes, rs.getBoolean(10), rs.getString(11),
-                            rs.getObject(12, OffsetDateTime.class), rs.getObject(13, OffsetDateTime.class));
+                            (Long) rs.getObject(12),
+                            rs.getObject(13, OffsetDateTime.class), rs.getObject(14, OffsetDateTime.class));
                 })
                 .optional().orElseThrow(() -> ApiException.notFound("Prompt"));
+        boolean isPersonal = r.personalOwnerId() != null;
+        if (isPersonal && !r.personalOwnerId().equals(u.id())) {
+            throw ApiException.notFound("Prompt");
+        }
         Status st = Status.valueOf(r.status());
-        if (st != Status.APPROVED && !canSeeDrafts(u)) throw ApiException.notFound("Prompt");
+        if (!isPersonal && st != Status.APPROVED && !canSeeDrafts(u)) throw ApiException.notFound("Prompt");
         Version v = r.versionId() == null ? null : version(r.versionId());
+        boolean editable = isPersonal ? r.personalOwnerId().equals(u.id()) && st != Status.ARCHIVED : canEdit(u, st, r.ownerId());
+        boolean executable = isPersonal ? r.personalOwnerId().equals(u.id()) && st != Status.ARCHIVED : canExecute(u, st, r.ownerId());
         return new Prompt(r.id(), r.name(), r.description(), r.category(), st, r.ownerId(), r.ownerName(), v,
-                canEdit(u, st, r.ownerId()), canExecute(u, st, r.ownerId()),
-                r.memoryTypes(), r.memoryWrite(), r.icon(), r.createdAt(), r.updatedAt());
+                editable, executable,
+                r.memoryTypes(), r.memoryWrite(), r.icon(), isPersonal, r.createdAt(), r.updatedAt());
     }
 
     public List<Version> versions(AuthUser u, long promptId) {
@@ -290,7 +320,7 @@ public class PromptService {
                 : normalizeMemoryTypes(memoryTypes);
         boolean writeMem = memoryWrite == null || memoryWrite;
         String cleanIcon = cleanIcon(icon, cat);
-        boolean dup = jdbc.sql("SELECT count(*) FROM prompts WHERE workspace_id = ? AND lower(name) = lower(?)")
+        boolean dup = jdbc.sql("SELECT count(*) FROM prompts WHERE workspace_id = ? AND personal_owner_id IS NULL AND lower(name) = lower(?)")
                 .param(u.workspaceId()).param(name.trim()).query(Long.class).single() > 0;
         if (dup) throw ApiException.conflict("A prompt with this name already exists");
         long id = jdbc.sql("""
@@ -621,6 +651,118 @@ public class PromptService {
             }
         }
         return errors;
+    }
+
+    // ------------------------------------------------------------------ private consumer assistants (owner-only)
+
+    public List<PersonalAssistant> listPersonalAssistants(AuthUser u) {
+        if (!u.hasAny(Role.CONSUMER, Role.ADMIN, Role.PROMPT_CREATOR)) {
+            throw ApiException.forbidden("Ask access required");
+        }
+        List<Long> ids = jdbc.sql("""
+                SELECT p.id FROM prompts p
+                WHERE p.workspace_id = ? AND p.personal_owner_id = ? AND p.status <> 'ARCHIVED'
+                ORDER BY p.updated_at DESC, p.id DESC""")
+                .param(u.workspaceId()).param(u.id()).query(Long.class).list();
+        return ids.stream().map(id -> toPersonalAssistant(get(u, id))).toList();
+    }
+
+    @Transactional
+    public PersonalAssistant createPersonalAssistant(AuthUser u, String name, String description,
+                                                     String systemInstructions, List<String> memoryTypes,
+                                                     Boolean memoryWrite) {
+        if (!u.hasAny(Role.CONSUMER, Role.ADMIN, Role.PROMPT_CREATOR)) {
+            throw ApiException.forbidden("Ask access required");
+        }
+        String cleanName = name == null ? "" : name.trim();
+        if (cleanName.isEmpty() || cleanName.length() > 120) {
+            throw ApiException.badRequest("Assistant name must be 1 to 120 characters");
+        }
+        String cleanSys = systemInstructions == null ? "" : systemInstructions.trim();
+        if (cleanSys.isEmpty()) {
+            throw ApiException.badRequest("System prompt is required");
+        }
+        boolean dup = jdbc.sql("SELECT count(*) FROM prompts WHERE personal_owner_id = ? AND lower(name) = lower(?)")
+                .param(u.id()).param(cleanName).query(Long.class).single() > 0;
+        if (dup) {
+            throw ApiException.conflict("You already have a personal assistant named \"" + cleanName + "\"");
+        }
+        List<String> memTypes = memoryTypes == null
+                ? List.of("PROFILE", "PREFERENCE", "WORK", "EDUCATION", "PERSONAL", "GOAL", "OTHER")
+                : normalizeMemoryTypes(memoryTypes);
+        boolean writeMem = memoryWrite == null || memoryWrite;
+        String desc = description == null || description.isBlank() ? "Your private custom assistant" : description.trim();
+        long id = jdbc.sql("""
+                INSERT INTO prompts (workspace_id, owner_id, personal_owner_id, name, description, category, status, memory_types, memory_write, icon)
+                VALUES (?,?,?,?,?,'Personal','APPROVED', ARRAY(SELECT jsonb_array_elements_text(?::jsonb)), ?, 'sparkles') RETURNING id""")
+                .param(u.workspaceId()).param(u.id()).param(u.id()).param(cleanName).param(desc)
+                .param(Jsons.jsonb(memTypes)).param(writeMem)
+                .query(Long.class).single();
+        Content c = new Content(cleanSys, "{{question}}",
+                List.of(new PromptVariable("question", "Your message", true, null, "Your message", "LONG_TEXT", null)),
+                "TEXT", null);
+        long vid = insertVersion(id, 1, c, "Personal assistant created", u.id());
+        jdbc.sql("UPDATE prompts SET current_version_id = ? WHERE id = ?").param(vid).param(id).update();
+        return toPersonalAssistant(get(u, id));
+    }
+
+    @Transactional
+    public PersonalAssistant updatePersonalAssistant(AuthUser u, long id, String name, String description,
+                                                     String systemInstructions, List<String> memoryTypes,
+                                                     Boolean memoryWrite) {
+        Long owner = jdbc.sql("SELECT personal_owner_id FROM prompts WHERE id = ? AND workspace_id = ?")
+                .param(id).param(u.workspaceId()).query(Long.class).optional().orElse(null);
+        if (owner == null || !owner.equals(u.id())) {
+            throw ApiException.notFound("Personal assistant");
+        }
+        Prompt cur = get(u, id);
+        String cleanName = name == null || name.isBlank() ? cur.name() : name.trim();
+        if (cleanName.length() > 120) {
+            throw ApiException.badRequest("Assistant name must be at most 120 characters");
+        }
+        boolean dup = jdbc.sql("SELECT count(*) FROM prompts WHERE personal_owner_id = ? AND lower(name) = lower(?) AND id <> ?")
+                .param(u.id()).param(cleanName).param(id).query(Long.class).single() > 0;
+        if (dup) {
+            throw ApiException.conflict("You already have another personal assistant named \"" + cleanName + "\"");
+        }
+        String cleanDesc = description == null ? cur.description() : description.trim();
+        String cleanSys = systemInstructions == null || systemInstructions.isBlank()
+                ? cur.currentVersion().systemInstructions()
+                : systemInstructions.trim();
+        List<String> cleanMem = memoryTypes == null ? cur.memoryTypes() : normalizeMemoryTypes(memoryTypes);
+        boolean writeMem = memoryWrite == null ? cur.memoryWrite() : memoryWrite;
+
+        jdbc.sql("""
+                UPDATE prompts
+                SET name = ?, description = ?, memory_types = ARRAY(SELECT jsonb_array_elements_text(?::jsonb)), memory_write = ?, updated_at = now()
+                WHERE id = ? AND personal_owner_id = ?""")
+                .param(cleanName).param(cleanDesc).param(Jsons.jsonb(cleanMem)).param(writeMem)
+                .param(id).param(u.id()).update();
+
+        Version v = cur.currentVersion();
+        Content next = new Content(cleanSys, v.userTemplate(), v.variables(), v.outputFormat(), v.outputSchema());
+        if (contentChanged(v, next)) {
+            int nextNum = v.versionNumber() + 1;
+            long vid = insertVersion(id, nextNum, next, "Updated personal assistant", u.id());
+            jdbc.sql("UPDATE prompts SET current_version_id = ?, updated_at = now() WHERE id = ?").param(vid).param(id).update();
+        }
+        return toPersonalAssistant(get(u, id));
+    }
+
+    @Transactional
+    public void deletePersonalAssistant(AuthUser u, long id) {
+        int deleted = jdbc.sql("DELETE FROM prompts WHERE id = ? AND workspace_id = ? AND personal_owner_id = ?")
+                .param(id).param(u.workspaceId()).param(u.id()).update();
+        if (deleted == 0) {
+            throw ApiException.notFound("Personal assistant");
+        }
+    }
+
+    private static PersonalAssistant toPersonalAssistant(Prompt p) {
+        return new PersonalAssistant(
+                p.id(), p.name(), p.description(),
+                p.currentVersion() == null ? "" : p.currentVersion().systemInstructions(),
+                p.memoryTypes(), p.memoryWrite(), p.createdAt(), p.updatedAt());
     }
 
     private static String cleanCategory(String category) {

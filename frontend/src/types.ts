@@ -202,6 +202,18 @@ export interface ConsumerPrompt {
   memoryTypes?: MemoryType[];
   memoryWrite?: boolean;
   icon?: string | null;
+  personal?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PersonalAssistant {
+  id: number;
+  name: string;
+  description: string | null;
+  systemInstructions: string;
+  memoryTypes: MemoryType[];
+  memoryWrite: boolean;
   createdAt: string;
   updatedAt: string;
 }

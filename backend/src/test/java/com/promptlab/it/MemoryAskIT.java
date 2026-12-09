@@ -289,4 +289,58 @@ class MemoryAskIT extends TestSupport {
         assertThat(nameAns).contains("Asha");
         assertThat(nameAns.toLowerCase()).doesNotContain("by te");
     }
+
+    @Test
+    void personalAssistantIsStrictlyPrivateToOwnerAndUsableOnlyByOwner() throws Exception {
+        setMode("DEMO");
+        long m1 = modelId("gpt-6-luna");
+
+        // 1. Consumer creates a private personal assistant
+        JsonNode created = doPost("consumer", "/api/ask/personal-assistants", Map.of(
+                "name", "My Private Coach",
+                "description", "Only for consumer",
+                "systemInstructions", "Help me practice concise Python answers.",
+                "memoryWrite", true
+        ), 200);
+        long pid = created.path("id").asLong();
+        assertThat(created.path("name").asText()).isEqualTo("My Private Coach");
+
+        // 2. Owner sees it in /api/ask/assistants and /api/ask/personal-assistants
+        assertThat(doGet("consumer", "/api/ask/assistants", 200))
+                .anyMatch(a -> a.path("id").asLong() == pid && a.path("personal").asBoolean());
+        assertThat(doGet("consumer", "/api/ask/personal-assistants", 200))
+                .anyMatch(a -> a.path("id").asLong() == pid);
+
+        // 3. Another user (creator) AND admin MUST NOT see it anywhere (Prompt Library, Ask list, personal list, or direct 404)
+        assertThat(doGet("admin", "/api/prompts", 200).path("items"))
+                .noneMatch(p -> p.path("id").asLong() == pid);
+        assertThat(doGet("admin", "/api/ask/assistants", 200))
+                .noneMatch(a -> a.path("id").asLong() == pid);
+        assertThat(doGet("creator", "/api/ask/assistants", 200))
+                .noneMatch(a -> a.path("id").asLong() == pid);
+        assertThat(doGet("admin", "/api/ask/personal-assistants", 200))
+                .noneMatch(a -> a.path("id").asLong() == pid);
+        doGet("admin", "/api/prompts/" + pid, 404);
+        doGet("creator", "/api/prompts/" + pid, 404);
+        doPut("admin", "/api/ask/personal-assistants/" + pid, Map.of("name", "Hijack"), 404);
+        doPost("admin", "/api/ask/conversations", Map.of(
+                "promptId", pid, "modelIds", List.of(m1), "values", Map.of("question", "Hi")
+        ), 404);
+
+        // 4. Owner can start a chat, update it, and delete it cleanly
+        JsonNode start = doPost("consumer", "/api/ask/conversations", Map.of(
+                "promptId", pid, "modelIds", List.of(m1), "values", Map.of("question", "Hi")
+        ), 200);
+        assertThat(start.path("conversation").path("promptId").asLong()).isEqualTo(pid);
+
+        JsonNode updated = doPut("consumer", "/api/ask/personal-assistants/" + pid, Map.of(
+                "name", "My Renamed Coach",
+                "systemInstructions", "Always answer in 2 short bullets."
+        ), 200);
+        assertThat(updated.path("name").asText()).isEqualTo("My Renamed Coach");
+
+        doDelete("consumer", "/api/ask/personal-assistants/" + pid, 200);
+        assertThat(doGet("consumer", "/api/ask/personal-assistants", 200))
+                .noneMatch(a -> a.path("id").asLong() == pid);
+    }
 }
