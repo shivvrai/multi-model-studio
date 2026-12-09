@@ -1471,9 +1471,9 @@ export default function Ask() {
                   value={detail}
                   onChange={(e) => setDetail(e.target.value as ResponseDetail)}
                 >
-                  <option value="SHORT">Brief</option>
+                  <option value="LOW">Brief</option>
                   <option value="MEDIUM">Balanced</option>
-                  <option value="DETAILED">Detailed</option>
+                  <option value="HIGH">Detailed</option>
                 </NativeSelect>
 
                 {/* Text | JSON output format switch */}
