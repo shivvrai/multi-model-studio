@@ -30,6 +30,7 @@ public class AskChatController {
 
     public record PrimaryModelRequest(long modelId) {}
     public record AssistantRequest(long promptId) {}
+    public record UpdateConversationRequest(String title, Boolean pinned) {}
     public record RetryRequest(String responseDetail, String outputFormat) {}
     public record RatingRequest(Integer vote) {}
     public record JudgeTurnRequest(Long judgeModelId, String rubric) {}
@@ -124,6 +125,14 @@ public class AskChatController {
     @Operation(summary = "Switch the active assistant (system prompt & memory scope) in a conversation")
     public AskConversationSummary setAssistant(@PathVariable long id, @RequestBody AssistantRequest req) {
         return chat.setAssistant(CurrentUser.get(), id, req.promptId());
+    }
+
+    @PatchMapping("/conversations/{id}")
+    @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
+    @Operation(summary = "Rename or pin/unpin one of the caller's Ask conversations")
+    public AskConversationSummary updateConversation(@PathVariable long id, @RequestBody UpdateConversationRequest req) {
+        if (req == null) throw com.promptlab.common.ApiException.badRequest("Request body required");
+        return chat.updateConversation(CurrentUser.get(), id, req.title(), req.pinned());
     }
 
     @DeleteMapping("/conversations/{id}")

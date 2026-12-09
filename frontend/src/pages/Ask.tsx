@@ -17,6 +17,8 @@ import {
   MessageSquarePlus,
   PanelLeft,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   RefreshCw,
   Scale,
@@ -32,7 +34,7 @@ import {
   Wallet,
   X,
 } from "lucide-react";
-import { del, get, post, put, streamSse } from "../api";
+import { del, get, patch, post, put, streamSse } from "../api";
 import { useAuth } from "../auth";
 import AnswerView from "../components/AnswerView";
 import Markdown from "../components/Markdown";
@@ -115,6 +117,7 @@ interface JudgeTurnVerdict {
   bestModelId: number | null;
   summary: string;
   demo: boolean;
+  judgeModelName?: string | null;
   ratings: { key: number; label: string; score: number; reason: string }[];
 }
 
@@ -192,6 +195,9 @@ export default function Ask() {
   const [paSystemPrompt, setPaSystemPrompt] = useState("");
   const [paMemoryWrite, setPaMemoryWrite] = useState(true);
   const [paBusy, setPaBusy] = useState(false);
+  const [renamingConvId, setRenamingConvId] = useState<number | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [selectedJudgeModelId, setSelectedJudgeModelId] = useState<string>("");
 
   const abortRef = useRef<AbortController | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
@@ -585,6 +591,7 @@ export default function Ask() {
       );
       const fresh = await get<AskConversation>(`/api/ask/conversations/${activeConv.id}`);
       setActiveConv(fresh);
+      await conversations.reload();
       await spend.reload();
       success("Retried model answer");
     } catch (e) {
@@ -594,16 +601,43 @@ export default function Ask() {
     }
   }
 
+  async function saveRenameConversation(convId: number) {
+    const title = renameDraft.trim();
+    if (!title) return;
+    try {
+      const updated = await patch<AskConversation>(`/api/ask/conversations/${convId}`, { title });
+      if (activeConv?.id === convId) setActiveConv(updated);
+      setRenamingConvId(null);
+      await conversations.reload();
+    } catch (e) {
+      toastError((e as Error).message);
+    }
+  }
+
+  async function togglePinConversation(c: AskConversation) {
+    try {
+      const updated = await patch<AskConversation>(`/api/ask/conversations/${c.id}`, { pinned: !c.pinned });
+      if (activeConv?.id === c.id) setActiveConv(updated);
+      await conversations.reload();
+    } catch (e) {
+      toastError((e as Error).message);
+    }
+  }
+
   async function runJudgeTurn(userMsgId: number, rubric?: string) {
     if (!activeConv) return;
     setJudgingUserMsgId(userMsgId);
     try {
       const verdict = await post<JudgeTurnVerdict>(
         `/api/ask/conversations/${activeConv.id}/turns/${userMsgId}/judge`,
-        { rubric: rubric?.trim() || null },
+        {
+          judgeModelId: selectedJudgeModelId ? Number(selectedJudgeModelId) : null,
+          rubric: rubric?.trim() || null,
+        },
       );
       setVerdictsByUserMsg((prev) => ({ ...prev, [userMsgId]: verdict }));
       setRubricPromptOpenFor(null);
+      await conversations.reload();
       await spend.reload();
     } catch (e) {
       toastError((e as Error).message);
@@ -729,6 +763,7 @@ export default function Ask() {
                 {(conversations.data ?? []).map((c) => {
                   const active = activeConv?.id === c.id;
                   const totTok = (c.totalInputTokens ?? 0) + (c.totalOutputTokens ?? 0);
+                  const isRenaming = renamingConvId === c.id;
                   return (
                     <div
                       key={c.id}
@@ -737,27 +772,85 @@ export default function Ask() {
                         active ? "bg-[var(--accent-soft)] text-[var(--text)] font-medium" : "hover:bg-[var(--panel-subtle)]",
                       )}
                     >
-                      <button
-                        type="button"
-                        onClick={() => openConversation(c.id)}
-                        className="min-w-0 flex-1 text-left bg-transparent border-0 p-0 cursor-pointer"
-                      >
-                        <div className="truncate flex items-center gap-1">
-                          {c.temporary && <EyeOff className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />}
-                          <span className="truncate">{c.title}</span>
+                      {isRenaming ? (
+                        <div className="flex items-center gap-1 flex-1 min-w-0">
+                          <Input
+                            className="h-7 text-[12px] px-2 flex-1 min-w-0"
+                            value={renameDraft}
+                            autoFocus
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") saveRenameConversation(c.id);
+                              if (e.key === "Escape") setRenamingConvId(null);
+                            }}
+                          />
+                          <button
+                            type="button"
+                            title="Save title"
+                            onClick={() => saveRenameConversation(c.id)}
+                            className="text-[var(--success)] bg-transparent border-0 p-1 cursor-pointer"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Cancel"
+                            onClick={() => setRenamingConvId(null)}
+                            className="text-[var(--text-muted)] bg-transparent border-0 p-1 cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
                         </div>
-                        <div className="truncate text-[11px] text-[var(--text-muted)]">
-                          {fmtNum(totTok)} tok · {fmtUsd(c.totalCost ?? 0)}
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        title="Delete conversation"
-                        onClick={() => deleteConv(c.id)}
-                        className="opacity-0 group-hover:opacity-100 text-[var(--text-muted)] hover:text-[var(--error)] bg-transparent border-0 p-1 cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openConversation(c.id)}
+                            className="min-w-0 flex-1 text-left bg-transparent border-0 p-0 cursor-pointer"
+                          >
+                            <div className="truncate flex items-center gap-1">
+                              {c.pinned && <Pin className="h-3 w-3 shrink-0 text-[var(--accent)]" />}
+                              {c.temporary && <EyeOff className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />}
+                              <span className="truncate">{c.title}</span>
+                            </div>
+                            <div className="truncate text-[11px] text-[var(--text-muted)]">
+                              {fmtNum(totTok)} tok · {fmtUsd(c.totalCost ?? 0)}
+                            </div>
+                          </button>
+                          <div className="flex items-center shrink-0 opacity-70 group-hover:opacity-100">
+                            <button
+                              type="button"
+                              title={c.pinned ? "Unpin chat" : "Pin chat"}
+                              onClick={() => togglePinConversation(c)}
+                              className={cn(
+                                "bg-transparent border-0 p-1 cursor-pointer",
+                                c.pinned ? "text-[var(--accent)]" : "text-[var(--text-muted)] hover:text-[var(--text)]",
+                              )}
+                            >
+                              {c.pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+                            </button>
+                            <button
+                              type="button"
+                              title="Rename chat"
+                              onClick={() => {
+                                setRenamingConvId(c.id);
+                                setRenameDraft(c.title);
+                              }}
+                              className="text-[var(--text-muted)] hover:text-[var(--text)] bg-transparent border-0 p-1 cursor-pointer"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Delete chat"
+                              onClick={() => deleteConv(c.id)}
+                              className="text-[var(--text-muted)] hover:text-[var(--error)] bg-transparent border-0 p-1 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </>
+                      )}
                     </div>
                   );
                 })}
@@ -1195,9 +1288,30 @@ export default function Ask() {
                   {canJudge && (
                     <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                       <div className="text-[12px] text-[var(--text-muted)]">
-                        {verdict && <span>{verdict.summary}</span>}
+                        {verdict && (
+                          <span>
+                            {verdict.summary}
+                            {verdict.judgeModelName && ` · Judged by ${verdict.judgeModelName}`}
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {has("ADMIN") && usableModels.length > 0 && (
+                          <NativeSelect
+                            aria-label="Judge model"
+                            className="h-7 text-[11.5px] max-w-[165px]"
+                            value={selectedJudgeModelId}
+                            onChange={(e) => setSelectedJudgeModelId(e.target.value)}
+                            title="Select which model acts as Judge"
+                          >
+                            <option value="">Judge: Default</option>
+                            {usableModels.map((jm) => (
+                              <option key={jm.id} value={String(jm.id)}>
+                                Judge: {jm.displayName}
+                              </option>
+                            ))}
+                          </NativeSelect>
+                        )}
                         {rubricPromptOpenFor === userTurnId && (
                           <Input
                             className="h-7 w-64 text-[12px]"

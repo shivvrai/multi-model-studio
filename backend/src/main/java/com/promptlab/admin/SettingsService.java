@@ -14,7 +14,8 @@ public class SettingsService {
     public static final String MODE = "execution.mode";
     private static final Set<String> EDITABLE = Set.of(
             "context.char_budget", "context.recent_messages", "context.relevant_messages", "context.max_memories",
-            "execution.timeout_seconds", "execution.max_output_tokens", "chat.system_instructions", MODE);
+            "execution.timeout_seconds", "execution.max_output_tokens", "chat.system_instructions",
+            "ask.judge_model_id", MODE);
 
     private final JdbcClient jdbc;
     private final AppProperties props;
@@ -63,6 +64,19 @@ public class SettingsService {
         if (!EDITABLE.contains(key)) throw ApiException.badRequest("Unknown or read-only setting: " + key);
         if (value == null || value.isBlank()) throw ApiException.badRequest("Setting value must not be blank");
         if (key.equals(MODE)) value = normalizeMode(value);
+        if (key.equals("ask.judge_model_id")) {
+            String trimmed = value.trim();
+            if (!"auto".equalsIgnoreCase(trimmed)) {
+                try {
+                    long mid = Long.parseLong(trimmed);
+                    if (mid <= 0) throw ApiException.badRequest("ask.judge_model_id must be a positive model ID or 'auto'");
+                } catch (NumberFormatException e) {
+                    throw ApiException.badRequest("ask.judge_model_id must be a numeric model ID or 'auto'");
+                }
+            } else {
+                value = "auto";
+            }
+        }
         if (!key.equals(MODE) && (key.startsWith("context.") || key.startsWith("execution."))) {
             int v;
             try { v = Integer.parseInt(value.trim()); } catch (NumberFormatException e) {

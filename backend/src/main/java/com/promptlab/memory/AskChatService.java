@@ -162,7 +162,7 @@ public class AskChatService {
         List<Long> ids = jdbc.sql("""
                 SELECT id FROM ask_conversations
                 WHERE user_id = ? AND workspace_id = ?
-                ORDER BY updated_at DESC, id DESC LIMIT 60""")
+                ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT 60""")
                 .param(u.id()).param(u.workspaceId()).query(Long.class).list();
         return ids.stream().map(id -> requireOwnedConversation(u, id)).toList();
     }
@@ -172,9 +172,26 @@ public class AskChatService {
         AskConversationSummary c = requireOwnedConversation(u, conversationId);
         List<AskMessageDto> msgs = listMessages(conversationId);
         return new AskConversationSummary(c.id(), c.userId(), c.promptId(), c.promptName(), c.promptCategory(),
-                c.promptIcon(), c.modelId(), c.modelDisplayName(), c.title(), c.temporary(),
+                c.promptIcon(), c.modelId(), c.modelDisplayName(), c.title(), c.temporary(), c.pinned(),
                 c.totalInputTokens(), c.totalOutputTokens(), c.totalCost(),
                 c.createdAt(), c.updatedAt(), msgs);
+    }
+
+    @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
+    public AskConversationSummary updateConversation(AuthUser u, long conversationId, String title, Boolean pinned) {
+        requireOwnedConversation(u, conversationId);
+        if (title != null) {
+            String t = title.trim();
+            if (t.isEmpty()) throw ApiException.badRequest("Title must not be blank");
+            if (t.length() > 200) t = t.substring(0, 200);
+            jdbc.sql("UPDATE ask_conversations SET title = ?, updated_at = now() WHERE id = ? AND user_id = ?")
+                    .param(t).param(conversationId).param(u.id()).update();
+        }
+        if (pinned != null) {
+            jdbc.sql("UPDATE ask_conversations SET pinned = ? WHERE id = ? AND user_id = ?")
+                    .param(pinned).param(conversationId).param(u.id()).update();
+        }
+        return getConversation(u, conversationId);
     }
 
     @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
@@ -748,8 +765,13 @@ public class AskChatService {
         return getMessageById(info.convId(), messageId);
     }
 
-    public record JudgeTurnResponse(Long bestModelId, String summary, boolean demo,
-                                    List<com.promptlab.compare.CompareJudge.Rating> ratings) {}
+    public record JudgeTurnResponse(Long bestModelId, String summary, boolean demo, String judgeModelName,
+                                    List<com.promptlab.compare.CompareJudge.Rating> ratings) {
+        public JudgeTurnResponse(Long bestModelId, String summary, boolean demo,
+                                 List<com.promptlab.compare.CompareJudge.Rating> ratings) {
+            this(bestModelId, summary, demo, null, ratings);
+        }
+    }
 
     /** Uses anonymised/shuffled CompareJudge to rank 2-4 side-by-side Ask replies against an explicit/default rubric. */
     @PreAuthorize("hasAnyRole('CONSUMER','ADMIN','PROMPT_CREATOR')")
@@ -770,8 +792,7 @@ public class AskChatService {
         if (answers.size() < 2) {
             throw ApiException.badRequest("Need at least 2 succeeded model replies on this turn to judge");
         }
-        ModelInfo judge = judgeModelId != null ? models.requireUsable(judgeModelId)
-                : extractionService.cheapestEnabledModel().orElseGet(() -> models.requireUsable(answers.get(0).modelId()));
+        ModelInfo judge = resolveJudgeModel(u, judgeModelId, answers);
         boolean demo = "DEMO".equals(settings.executionMode(u.workspaceId()));
         int timeout = Math.max(10, settings.getInt(u.workspaceId(), "execution.timeout_seconds", 60));
 
@@ -803,7 +824,24 @@ public class AskChatService {
             JsonValidationService.Result parsed = json.validate(res.text(), schema);
             verdict = com.promptlab.compare.CompareJudge.parse(parsed.parsed(), ordered);
         }
-        return new JudgeTurnResponse(verdict.bestKey(), verdict.summary(), res.demo(), verdict.ratings());
+        return new JudgeTurnResponse(verdict.bestKey(), verdict.summary(), res.demo(), judge.displayName(), verdict.ratings());
+    }
+
+    private ModelInfo resolveJudgeModel(AuthUser u, Long explicitJudgeModelId, List<AskMessageDto> answers) {
+        if (explicitJudgeModelId != null) {
+            return models.requireUsable(explicitJudgeModelId);
+        }
+        String configured = settings.get(u.workspaceId(), "ask.judge_model_id", "auto");
+        if (configured != null && !"auto".equalsIgnoreCase(configured.trim())) {
+            try {
+                long mid = Long.parseLong(configured.trim());
+                return models.requireUsable(mid);
+            } catch (RuntimeException ignored) {
+                // Fall back to cheapest usable if configured model was disabled/deleted
+            }
+        }
+        return extractionService.cheapestEnabledModel()
+                .orElseGet(() -> models.requireUsable(answers.get(0).modelId()));
     }
 
     // ------------------------------------------------------------------ Helpers
@@ -927,7 +965,7 @@ public class AskChatService {
         return jdbc.sql("""
                 SELECT ac.id, ac.user_id, ac.prompt_id, p.name AS prompt_name, p.category AS prompt_category,
                        p.icon AS prompt_icon, ac.model_id, m.display_name AS model_display_name,
-                       ac.title, ac.temporary, ac.created_at, ac.updated_at,
+                       ac.title, ac.temporary, ac.pinned, ac.created_at, ac.updated_at,
                        COALESCE((SELECT SUM(COALESCE(am.input_tokens, 0)) FROM ask_messages am WHERE am.conversation_id = ac.id), 0) AS sum_in,
                        COALESCE((SELECT SUM(COALESCE(am.output_tokens, 0)) FROM ask_messages am WHERE am.conversation_id = ac.id), 0) AS sum_out,
                        COALESCE((SELECT SUM(COALESCE(am.cost, 0)) FROM ask_messages am WHERE am.conversation_id = ac.id), 0) AS sum_cost
@@ -941,7 +979,7 @@ public class AskChatService {
                         (Long) rs.getObject("prompt_id"), rs.getString("prompt_name"),
                         rs.getString("prompt_category"), rs.getString("prompt_icon"),
                         (Long) rs.getObject("model_id"), rs.getString("model_display_name"),
-                        rs.getString("title"), rs.getBoolean("temporary"),
+                        rs.getString("title"), rs.getBoolean("temporary"), rs.getBoolean("pinned"),
                         rs.getInt("sum_in"), rs.getInt("sum_out"), rs.getBigDecimal("sum_cost"),
                         rs.getObject("created_at", OffsetDateTime.class),
                         rs.getObject("updated_at", OffsetDateTime.class),

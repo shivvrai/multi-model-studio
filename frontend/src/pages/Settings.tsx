@@ -11,6 +11,7 @@ import { NativeSelect } from "../components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { useToast } from "../components/ui/toast";
 import { Badge, ErrorBox, Spinner, useLoad } from "../ui";
+import type { Model } from "../types";
 
 interface SettingsResponse {
   settings: Record<string, string>;
@@ -64,6 +65,7 @@ export default function Settings() {
   const toast = useToast();
   const admin = has("ADMIN");
   const s = useLoad(() => get<SettingsResponse>("/api/settings"), []);
+  const models = useLoad(() => get<Model[]>("/api/models"), []);
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [error, setError] = useState<unknown>(null);
 
@@ -130,6 +132,30 @@ export default function Settings() {
                 ) : (
                   <span className="font-mono text-[12px] text-[var(--text-muted)]">
                     setting: {data.configuredMode}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[var(--border)]">
+                <span className="text-[13px] text-[var(--text-muted)]">Default Ask Judge model</span>
+                {admin ? (
+                  <div className="w-72">
+                    <NativeSelect
+                      aria-label="Default Ask Judge model"
+                      value={data.settings["ask.judge_model_id"] ?? "auto"}
+                      onChange={(e) => save({ "ask.judge_model_id": e.target.value })}
+                    >
+                      <option value="auto">Auto (cheapest usable model)</option>
+                      {(models.data ?? []).filter((m) => m.usable).map((m) => (
+                        <option key={m.id} value={String(m.id)}>
+                          {m.displayName} ({m.providerCode})
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                ) : (
+                  <span className="font-mono text-[12px] text-[var(--text-muted)]">
+                    {(models.data ?? []).find((m) => String(m.id) === data.settings["ask.judge_model_id"])?.displayName ?? "Auto (cheapest usable)"}
                   </span>
                 )}
               </div>

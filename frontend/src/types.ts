@@ -962,6 +962,7 @@ export interface AskConversation {
   modelDisplayName: string | null;
   title: string;
   temporary: boolean;
+  pinned?: boolean;
   totalInputTokens: number;
   totalOutputTokens: number;
   totalCost: number;

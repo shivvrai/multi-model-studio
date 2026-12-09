@@ -180,6 +180,7 @@ class MemoryAskIT extends TestSupport {
                 Map.of("rubric", "Prefer concise accuracy"), 200);
         assertThat(verdict.path("ratings").size()).isEqualTo(2);
         assertThat(verdict.path("bestModelId").asLong()).isGreaterThan(0);
+        assertThat(verdict.path("judgeModelName").asText()).isNotBlank();
 
         // 3. Switch to JSON output -> valid schema JSON validated by backend
         var jsonEv = performSse("consumer", "/api/ask/conversations/" + convId + "/messages/stream",
@@ -331,7 +332,14 @@ class MemoryAskIT extends TestSupport {
         JsonNode start = doPost("consumer", "/api/ask/conversations", Map.of(
                 "promptId", pid, "modelIds", List.of(m1), "values", Map.of("question", "Hi")
         ), 200);
+        long convId = start.path("conversation").path("id").asLong();
         assertThat(start.path("conversation").path("promptId").asLong()).isEqualTo(pid);
+
+        JsonNode patched = doPatch("consumer", "/api/ask/conversations/" + convId,
+                Map.of("title", "Pinned Python Study", "pinned", true), 200);
+        assertThat(patched.path("title").asText()).isEqualTo("Pinned Python Study");
+        assertThat(patched.path("pinned").asBoolean()).isTrue();
+        doPatch("admin", "/api/ask/conversations/" + convId, Map.of("title", "Hack"), 404);
 
         JsonNode updated = doPut("consumer", "/api/ask/personal-assistants/" + pid, Map.of(
                 "name", "My Renamed Coach",

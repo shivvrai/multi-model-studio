@@ -121,12 +121,22 @@ public final class MemoryModels {
             String modelDisplayName,
             String title,
             boolean temporary,
+            boolean pinned,
             int totalInputTokens,
             int totalOutputTokens,
             BigDecimal totalCost,
             OffsetDateTime createdAt,
             OffsetDateTime updatedAt,
-            List<AskMessageDto> messages) {}
+            List<AskMessageDto> messages) {
+        public AskConversationSummary(
+                long id, long userId, Long promptId, String promptName, String promptCategory,
+                String promptIcon, Long modelId, String modelDisplayName, String title,
+                boolean temporary, int totalInputTokens, int totalOutputTokens, BigDecimal totalCost,
+                OffsetDateTime createdAt, OffsetDateTime updatedAt, List<AskMessageDto> messages) {
+            this(id, userId, promptId, promptName, promptCategory, promptIcon, modelId, modelDisplayName,
+                    title, temporary, false, totalInputTokens, totalOutputTokens, totalCost, createdAt, updatedAt, messages);
+        }
+    }
 
     public record AskMessageDto(
             long id,
