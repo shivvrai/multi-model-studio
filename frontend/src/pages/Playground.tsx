@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { CheckCircle2, Play, ShieldAlert, Square } from "lucide-react";
-import { get, post, streamSse } from "../api";
+import { get, post, put, streamSse } from "../api";
 import { useAuth } from "../auth";
 import CostEstimate from "../components/CostEstimate";
 import DetailModePicker from "../components/DetailModePicker";
@@ -53,6 +53,7 @@ export default function Playground() {
   const [busy, setBusy] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [savingPrompt, setSavingPrompt] = useState(false);
   const [exp, setExp] = useState<Experiment | null>(null);
   const [schemaCheck, setSchemaCheck] = useState<{ valid: boolean; problems: string[] } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -61,6 +62,8 @@ export default function Playground() {
 
   const executable = (prompts.data?.items ?? []).filter((p) => p.canExecute);
   const prompt = executable.find((p) => p.id === promptId);
+  const promptModified = !!prompt?.currentVersion
+    && (system !== prompt.currentVersion.systemInstructions || template !== prompt.currentVersion.userTemplate);
 
   useEffect(() => {
     if (!prompt?.currentVersion) return;
@@ -141,10 +144,10 @@ export default function Playground() {
       outputSchema: format === "JSON" ? schema : null,
       responseDetail: detail,
     };
-    if (prompt) body.promptId = prompt.id;
+    if (prompt && !promptModified) body.promptId = prompt.id;
     else Object.assign(body, { systemInstructions: system, userTemplate: template, variables: declared });
     return body;
-  }, [selected, prompt, template, canAdhoc, format, schemaText, values, system, declared, detail]);
+  }, [selected, prompt, promptModified, template, canAdhoc, format, schemaText, values, system, declared, detail]);
 
   function cancelStream() {
     abortRef.current?.abort();
@@ -177,7 +180,7 @@ export default function Playground() {
         outputSchema: format === "JSON" ? schema : null,
         responseDetail: detail,
       };
-      if (prompt) body.promptId = prompt.id;
+      if (prompt && !promptModified) body.promptId = prompt.id;
       else Object.assign(body, { systemInstructions: system, userTemplate: template, variables: declared });
 
       await streamSse<any>("/api/experiments/stream", body, {
@@ -257,7 +260,37 @@ export default function Playground() {
     );
   }
 
-  const readOnly = !!prompt;
+  async function savePromptChanges() {
+    if (!prompt) return;
+    setSavingPrompt(true);
+    setError(null);
+    try {
+      let schema: unknown = null;
+      if (format === "JSON" && schemaText.trim()) {
+        schema = JSON.parse(schemaText);
+      }
+      const saved = await put<Prompt>(`/api/prompts/${prompt.id}`, {
+        name: prompt.name,
+        description: prompt.description ?? "",
+        category: prompt.category ?? "",
+        systemInstructions: system,
+        userTemplate: template,
+        variables: declared,
+        outputFormat: format,
+        outputSchema: format === "JSON" ? schema : null,
+        changeNote: "Updated from Playground",
+      });
+      await prompts.reload();
+      success(`Saved as v${saved.currentVersion?.versionNumber}`);
+    } catch (e) {
+      setError(e);
+      toastError("Failed to save prompt changes");
+    } finally {
+      setSavingPrompt(false);
+    }
+  }
+
+  const readOnly = !!prompt && !prompt.canEdit && !canAdhoc;
   const usableModels = (models.data ?? []).filter((m) => m.usable);
 
   return (
@@ -337,10 +370,21 @@ export default function Playground() {
                     onChange={(e) => setTemplate(e.target.value)}
                     placeholder={"e.g. Extract salary fields for {{employee_name}} from:\n{{document_text}}"}
                   />
-                  {readOnly && (
+                  {readOnly ? (
                     <p className="mt-1 text-[11.5px] text-[var(--text-muted)] mb-0">
-                      Template is read-only here; edit it in Prompt Library to create a new version.
+                      Template is read-only for your role.
                     </p>
+                  ) : prompt && promptModified && (
+                    <div className="mt-1.5 flex items-center justify-between gap-2">
+                      <span className="text-[11.5px] text-[var(--text-muted)]">
+                        Running with your edited instructions/template.
+                      </span>
+                      {prompt.canEdit && (
+                        <Button type="button" size="sm" variant="outline" disabled={savingPrompt} onClick={savePromptChanges}>
+                          {savingPrompt ? "Saving…" : "Save as new version"}
+                        </Button>
+                      )}
+                    </div>
                   )}
                 </div>
 
